@@ -1,12 +1,21 @@
 import AppKit
+import AVFoundation
 import Combine
 import UniformTypeIdentifiers
+import VideoToolbox
 
 enum ImageFormat: String, CaseIterable, Identifiable {
     case png, jpeg, heic, avif
 
     var id: String { rawValue }
     var title: String { rawValue.uppercased() }
+    var pickerTitle: String {
+        switch self {
+        case .heic: "HEIC (hardware)"
+        case .avif: "AVIF (software, smallest)"
+        default: title
+        }
+    }
     var fileExtension: String { rawValue == "jpeg" ? "jpg" : rawValue }
     var isLossy: Bool { self != .png }
 
@@ -23,6 +32,159 @@ enum ImageFormat: String, CaseIterable, Identifiable {
     static var available: [ImageFormat] {
         let writable = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
         return allCases.filter { writable.contains($0.utType.identifier) }
+    }
+}
+
+enum VideoCodec: String, CaseIterable, Identifiable {
+    case hevc, h264
+
+    var id: String { rawValue }
+    var avCodec: AVVideoCodecType { self == .hevc ? .hevc : .h264 }
+    private var codecType: CMVideoCodecType { self == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264 }
+
+    var title: String {
+        let name = self == .hevc ? "HEVC (H.265)" : "H.264"
+        return "\(name), \(isHardwareAccelerated ? "hardware" : "software")"
+    }
+
+    /// Apple's software H.264 encoder only takes a bitrate, not a quality target.
+    var supportsQuality: Bool { isHardwareAccelerated || self == .hevc }
+
+    /// Largest frame the encoder takes, as (longest side, pixel count). Bigger captures are scaled down.
+    var maxFrame: (side: CGFloat, pixels: CGFloat) {
+        self == .hevc ? (8192, 8192 * 4320) : (4096, 4096 * 2304)
+    }
+
+    var isHardwareAccelerated: Bool { Self.hardwareCodecs.contains(codecType) }
+
+    private static let hardwareCodecs: Set<CMVideoCodecType> = {
+        var list: CFArray?
+        guard VTCopyVideoEncoderList(nil, &list) == noErr, let encoders = list as? [[String: Any]] else { return [] }
+        return Set(encoders.compactMap { e in
+            (e[kVTVideoEncoderList_IsHardwareAccelerated as String] as? Bool) == true
+                ? e[kVTVideoEncoderList_CodecType as String] as? CMVideoCodecType : nil
+        })
+    }()
+}
+
+/// Final size of a recording.
+enum VideoResolution: String, CaseIterable, Identifiable {
+    case retina, standard, percent75, percent50, percent25, fit2160, fit1440, fit1080, fit720
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .retina: "100% (Retina)"
+        case .standard: "As on screen (1×)"
+        case .percent75: "75%"
+        case .percent50: "50%"
+        case .percent25: "25%"
+        case .fit2160: "Fit 2160p"
+        case .fit1440: "Fit 1440p"
+        case .fit1080: "Fit 1080p"
+        case .fit720: "Fit 720p"
+        }
+    }
+    var shortTitle: String {
+        switch self {
+        case .retina: "100%"
+        case .standard: "1×"
+        case .percent75, .percent50, .percent25: title
+        case .fit2160: "2160p"
+        case .fit1440: "1440p"
+        case .fit1080: "1080p"
+        case .fit720: "720p"
+        }
+    }
+
+    /// Pixel size for a region of `points` on a screen with `scale` pixels per point. Never upscales.
+    func pixelSize(points: CGSize, scale: CGFloat) -> CGSize {
+        let full = CGSize(width: points.width * scale, height: points.height * scale)
+        let factor: CGFloat
+        switch self {
+        case .retina: factor = 1
+        case .standard: factor = 1 / scale
+        case .percent75: factor = 0.75
+        case .percent50: factor = 0.5
+        case .percent25: factor = 0.25
+        case .fit2160: factor = Self.fit(full, long: 3840, short: 2160)
+        case .fit1440: factor = Self.fit(full, long: 2560, short: 1440)
+        case .fit1080: factor = Self.fit(full, long: 1920, short: 1080)
+        case .fit720: factor = Self.fit(full, long: 1280, short: 720)
+        }
+        let f = min(1, factor)
+        return CGSize(width: full.width * f, height: full.height * f)
+    }
+
+    private static func fit(_ size: CGSize, long: CGFloat, short: CGFloat) -> CGFloat {
+        let landscape = size.width >= size.height
+        return min((landscape ? long : short) / size.width, (landscape ? short : long) / size.height)
+    }
+}
+
+/// Settings for one recording: defaults come from Settings, the quick-setup bar can change them per recording.
+struct RecordingOptions {
+    var codec: VideoCodec
+    var quality: Double
+    var frameRate: Int
+    var resolution: VideoResolution
+
+    static let frameRates = [15, 24, 30, 60]
+
+    static var defaults: RecordingOptions {
+        let s = AppSettings.shared
+        return RecordingOptions(codec: s.videoCodec, quality: s.videoQuality, frameRate: s.videoFrameRate, resolution: s.videoResolution)
+    }
+}
+
+enum VideoReencode: String, CaseIterable, Identifiable {
+    case off, av1, hevc
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .av1: "AV1 (software, smallest)"
+        case .hevc: "HEVC (software)"
+        }
+    }
+}
+
+/// Encoder effort for AV1 re-encoding (SVT-AV1 preset).
+enum EncodeSpeed: String, CaseIterable, Identifiable {
+    case fast, balanced, small
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .fast: "Faster"
+        case .balanced: "Balanced"
+        case .small: "Smaller files"
+        }
+    }
+    var svtPreset: Int {
+        switch self {
+        case .fast: 10
+        case .balanced: 8
+        case .small: 6
+        }
+    }
+}
+
+enum ImageReencode: String, CaseIterable, Identifiable {
+    case off, avif, heic
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .avif: "AVIF (software, smallest)"
+        case .heic: "HEIC (hardware)"
+        }
+    }
+    var format: ImageFormat? {
+        switch self {
+        case .off: nil
+        case .avif: .avif
+        case .heic: .heic
+        }
     }
 }
 
@@ -63,8 +225,19 @@ final class AppSettings: ObservableObject {
     @Published var playSound: Bool { didSet { defaults.set(playSound, forKey: "playSound") } }
     @Published var showConfirmation: Bool { didSet { defaults.set(showConfirmation, forKey: "showConfirmation") } }
     @Published var showsCursor: Bool { didSet { defaults.set(showsCursor, forKey: "showsCursor") } }
+    @Published var videoCodec: VideoCodec { didSet { defaults.set(videoCodec.rawValue, forKey: "videoCodec") } }
+    @Published var videoQuality: Double { didSet { defaults.set(videoQuality, forKey: "videoQuality") } }
+    @Published var videoFrameRate: Int { didSet { defaults.set(videoFrameRate, forKey: "videoFrameRate") } }
+    @Published var videoResolution: VideoResolution { didSet { defaults.set(videoResolution.rawValue, forKey: "videoResolution") } }
+    @Published var videoReencode: VideoReencode { didSet { defaults.set(videoReencode.rawValue, forKey: "videoReencode") } }
+    @Published var videoReencodeQuality: Double { didSet { defaults.set(videoReencodeQuality, forKey: "videoReencodeQuality") } }
+    @Published var videoReencodeSpeed: EncodeSpeed { didSet { defaults.set(videoReencodeSpeed.rawValue, forKey: "videoReencodeSpeed") } }
+    @Published var imageReencode: ImageReencode { didSet { defaults.set(imageReencode.rawValue, forKey: "imageReencode") } }
+    @Published var imageReencodeQuality: Double { didSet { defaults.set(imageReencodeQuality, forKey: "imageReencodeQuality") } }
     @Published var captureAreaShortcut: Shortcut? { didSet { store(captureAreaShortcut, "captureAreaShortcut") } }
     @Published var captureScreenShortcut: Shortcut? { didSet { store(captureScreenShortcut, "captureScreenShortcut") } }
+    @Published var recordAreaShortcut: Shortcut? { didSet { store(recordAreaShortcut, "recordAreaShortcut") } }
+    @Published var recordScreenShortcut: Shortcut? { didSet { store(recordScreenShortcut, "recordScreenShortcut") } }
 
     // Editor tool state, remembered between captures.
     @Published var lastTool: Tool { didSet { defaults.set(lastTool.rawValue, forKey: "lastTool") } }
@@ -82,7 +255,11 @@ final class AppSettings: ObservableObject {
             "fileNamePrefix": "SSnap", "imageFormat": ImageFormat.png.rawValue, "quality": 0.9,
             "retinaScaling": RetinaScaling.original.rawValue, "saveProject": true,
             "doneAction": DoneAction.saveAndCopy.rawValue, "playSound": true, "showConfirmation": true,
-            "showsCursor": false, "lastTool": Tool.arrow.rawValue, "lastColorIndex": 0, "lastLineWidth": 4,
+            "showsCursor": false, "videoCodec": VideoCodec.hevc.rawValue, "videoQuality": 0.65, "videoFrameRate": 30,
+            "videoResolution": VideoResolution.standard.rawValue, "videoReencode": VideoReencode.off.rawValue,
+            "videoReencodeQuality": 0.65, "videoReencodeSpeed": EncodeSpeed.balanced.rawValue,
+            "imageReencode": ImageReencode.off.rawValue, "imageReencodeQuality": 0.8,
+            "lastTool": Tool.arrow.rawValue, "lastColorIndex": 0, "lastLineWidth": 4,
         ])
         saveDirectory = defaults.string(forKey: "saveDirectory").map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Self.defaultDirectory
         fileNamePrefix = defaults.string(forKey: "fileNamePrefix") ?? "SSnap"
@@ -94,9 +271,20 @@ final class AppSettings: ObservableObject {
         playSound = defaults.bool(forKey: "playSound")
         showConfirmation = defaults.bool(forKey: "showConfirmation")
         showsCursor = defaults.bool(forKey: "showsCursor")
+        videoCodec = VideoCodec(rawValue: defaults.string(forKey: "videoCodec") ?? "") ?? .hevc
+        videoQuality = defaults.double(forKey: "videoQuality")
+        videoFrameRate = defaults.integer(forKey: "videoFrameRate")
+        videoResolution = VideoResolution(rawValue: defaults.string(forKey: "videoResolution") ?? "") ?? .standard
+        videoReencode = VideoReencode(rawValue: defaults.string(forKey: "videoReencode") ?? "") ?? .off
+        videoReencodeQuality = defaults.double(forKey: "videoReencodeQuality")
+        videoReencodeSpeed = EncodeSpeed(rawValue: defaults.string(forKey: "videoReencodeSpeed") ?? "") ?? .balanced
+        imageReencode = ImageReencode(rawValue: defaults.string(forKey: "imageReencode") ?? "") ?? .off
+        imageReencodeQuality = defaults.double(forKey: "imageReencodeQuality")
         captureAreaShortcut = defaults.object(forKey: "captureAreaShortcut") == nil
             ? .defaultCaptureArea : Self.loadShortcut("captureAreaShortcut")
         captureScreenShortcut = Self.loadShortcut("captureScreenShortcut")
+        recordAreaShortcut = Self.loadShortcut("recordAreaShortcut")
+        recordScreenShortcut = Self.loadShortcut("recordScreenShortcut")
         lastTool = Tool(rawValue: defaults.integer(forKey: "lastTool")) ?? .arrow
         lastColorIndex = defaults.integer(forKey: "lastColorIndex")
         lastLineWidth = defaults.double(forKey: "lastLineWidth")
@@ -113,8 +301,19 @@ final class AppSettings: ObservableObject {
         playSound = true
         showConfirmation = true
         showsCursor = false
+        videoCodec = .hevc
+        videoQuality = 0.65
+        videoFrameRate = 30
+        videoResolution = .standard
+        videoReencode = .off
+        videoReencodeQuality = 0.65
+        videoReencodeSpeed = .balanced
+        imageReencode = .off
+        imageReencodeQuality = 0.8
         captureAreaShortcut = .defaultCaptureArea
         captureScreenShortcut = nil
+        recordAreaShortcut = nil
+        recordScreenShortcut = nil
     }
 
     // A cleared shortcut is stored as empty data so it isn't replaced by the default on next launch.

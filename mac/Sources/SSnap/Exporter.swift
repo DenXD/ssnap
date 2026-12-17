@@ -90,7 +90,8 @@ enum Exporter {
                 guard let data = encode(output, as: format.utType, scale: outputScale, quality: quality) else {
                     throw CocoaError(.fileWriteUnknown)
                 }
-                try data.write(to: root.appendingPathComponent("\(name).\(format.fileExtension)"))
+                let imageURL = root.appendingPathComponent("\(name).\(format.fileExtension)")
+                try data.write(to: imageURL)
                 if let project {
                     try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
                     let encoder = JSONEncoder()
@@ -101,14 +102,18 @@ enum Exporter {
                         try sourcePNG.write(to: root.appendingPathComponent(project.source))
                     }
                 }
-                await MainActor.run { notify(copy ? "Copied & saved" : "Saved to \(folderName)") }
+                await MainActor.run {
+                    notify(copy ? "Copied & saved" : "Saved to \(folderName)")
+                    NotificationCenter.default.post(name: .libraryChanged, object: nil)
+                    Transcoder.shared.enqueueImage(imageURL)
+                }
             } catch {
                 await MainActor.run { Toast.show("Save failed: \(error.localizedDescription)", on: screen) }
             }
         }
     }
 
-    private static func uniqueName(prefix: String, ext: String, in dir: URL) -> String {
+    static func uniqueName(prefix: String, ext: String, in dir: URL) -> String {
         let trimmed = prefix.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/", with: "-")
         let base = [trimmed, nameFormatter.string(from: Date())].filter { !$0.isEmpty }.joined(separator: " ")
         var name = base
@@ -142,7 +147,7 @@ enum Exporter {
         return ctx.makeImage() ?? image
     }
 
-    private static func playCaptureSound() {
+    static func playCaptureSound() {
         let path = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif"
         (NSSound(contentsOfFile: path, byReference: true) ?? NSSound(named: "Pop"))?.play()
     }

@@ -49,6 +49,8 @@ struct SettingsView: View {
             Section {
                 LabeledContent("Capture area") { ShortcutRecorder(shortcut: $settings.captureAreaShortcut) }
                 LabeledContent("Capture full screen") { ShortcutRecorder(shortcut: $settings.captureScreenShortcut) }
+                LabeledContent("Record area") { ShortcutRecorder(shortcut: $settings.recordAreaShortcut) }
+                LabeledContent("Record full screen") { ShortcutRecorder(shortcut: $settings.recordScreenShortcut) }
                 if let warning = shortcutWarning {
                     Label(warning, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
@@ -57,7 +59,7 @@ struct SettingsView: View {
             } header: {
                 Text("Shortcuts")
             } footer: {
-                Text("⇧⌘3, ⇧⌘4 and ⇧⌘5 belong to macOS screenshots. To use them here, turn them off in System Settings → Keyboard → Keyboard Shortcuts → Screenshots.")
+                Text("⇧⌘3, ⇧⌘4 and ⇧⌘5 belong to macOS screenshots. To use them here, turn them off in System Settings → Keyboard → Keyboard Shortcuts → Screenshots. A record shortcut pressed again stops the recording.")
             }
 
             Section {
@@ -79,7 +81,7 @@ struct SettingsView: View {
                 }
                 TextField("File name prefix", text: $settings.fileNamePrefix)
                 Picker("Format", selection: $settings.imageFormat) {
-                    ForEach(ImageFormat.available) { Text($0.title).tag($0) }
+                    ForEach(ImageFormat.available) { Text($0.pickerTitle).tag($0) }
                 }
                 if settings.imageFormat.isLossy {
                     LabeledContent("Quality") {
@@ -99,6 +101,72 @@ struct SettingsView: View {
                 Text("Saving")
             } footer: {
                 Text("Example: \(settings.fileNameExample). The clipboard always gets a PNG so it pastes everywhere. AVIF and HEIC files are much smaller than PNG.")
+            }
+
+            Section {
+                Picker("Codec", selection: $settings.videoCodec) {
+                    ForEach(VideoCodec.allCases) { Text($0.title).tag($0) }
+                }
+                if settings.videoCodec.supportsQuality {
+                    LabeledContent("Quality") {
+                        HStack {
+                            Slider(value: $settings.videoQuality, in: 0.4...1)
+                            Text("\(Int((settings.videoQuality * 100).rounded()))%")
+                                .monospacedDigit()
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                }
+                Picker("Frame rate", selection: $settings.videoFrameRate) {
+                    ForEach(RecordingOptions.frameRates, id: \.self) { Text("\($0) fps").tag($0) }
+                }
+                Picker("Resolution", selection: $settings.videoResolution) {
+                    ForEach(VideoResolution.allCases) { Text($0.title).tag($0) }
+                }
+            } header: {
+                Text("Screen recording")
+            } footer: {
+                Text("Defaults for new recordings; the bar shown before recording can change them for one recording. HEVC files are about 30% smaller than H.264 at the same quality; H.264 plays everywhere. 65% keeps text sharp. \"As on screen\" keeps text exactly as readable as you see it, with 4× fewer pixels than Retina.")
+            }
+
+            Section {
+                Picker("Videos", selection: $settings.videoReencode) {
+                    ForEach(VideoReencode.allCases) { Text($0.title).tag($0) }
+                }
+                if settings.videoReencode != .off {
+                    LabeledContent("Video quality") {
+                        HStack {
+                            Slider(value: $settings.videoReencodeQuality, in: 0.4...1)
+                            Text("\(Int((settings.videoReencodeQuality * 100).rounded()))%")
+                                .monospacedDigit()
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                }
+                if settings.videoReencode == .av1 {
+                    Picker("AV1 speed", selection: $settings.videoReencodeSpeed) {
+                        ForEach(EncodeSpeed.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                Picker("Screenshots", selection: $settings.imageReencode) {
+                    ForEach(ImageReencode.allCases.filter { $0.format.map(ImageFormat.available.contains) ?? true }) {
+                        Text($0.title).tag($0)
+                    }
+                }
+                if settings.imageReencode != .off {
+                    LabeledContent("Image quality") {
+                        HStack {
+                            Slider(value: $settings.imageReencodeQuality, in: 0.5...1)
+                            Text("\(Int((settings.imageReencodeQuality * 100).rounded()))%")
+                                .monospacedDigit()
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                }
+            } header: {
+                Text("Background re-encoding")
+            } footer: {
+                Text("After saving, files are re-encoded in the background (progress shows in the menu bar list) and replaced only if the result is smaller. AV1 is about 2–3× smaller than hardware HEVC, but on M1/M2 Macs QuickTime and Safari can't play it.")
             }
 
             Section("After capture") {
@@ -126,8 +194,10 @@ struct SettingsView: View {
     }
 
     private var shortcutWarning: String? {
-        if let area = settings.captureAreaShortcut, area == settings.captureScreenShortcut {
-            return "Both actions use the same shortcut."
+        let shortcuts = [settings.captureAreaShortcut, settings.captureScreenShortcut,
+                         settings.recordAreaShortcut, settings.recordScreenShortcut].compactMap { $0 }
+        if shortcuts.enumerated().contains(where: { i, s in shortcuts[(i + 1)...].contains(s) }) {
+            return "Two actions use the same shortcut."
         }
         if let taken = settings.unavailableShortcuts.first {
             return "\(taken.displayString) is already used by another app."

@@ -6,10 +6,16 @@ final class CaptureSession {
     private(set) static var current: CaptureSession?
 
     private var windows: [OverlayWindow] = []
+    /// The selection starts a screen recording instead of the annotation editor.
+    let recordsVideo: Bool
 
-    static func start(fullScreen: Bool) {
-        guard current == nil, ScreenCapturer.ensurePermission() else { return }
-        let session = CaptureSession()
+    private init(recordsVideo: Bool) {
+        self.recordsVideo = recordsVideo
+    }
+
+    static func start(fullScreen: Bool, video: Bool = false) {
+        guard current == nil, ScreenRecorder.current == nil || !video, ScreenCapturer.ensurePermission() else { return }
+        let session = CaptureSession(recordsVideo: video)
         current = session
         Task { @MainActor in await session.begin(fullScreen: fullScreen) }
     }
@@ -39,7 +45,7 @@ final class CaptureSession {
         active.makeFirstResponder(active.overlay)
         windows.forEach { $0.overlay.updateHover() }
         if fullScreen {
-            active.overlay.startEditing(active.overlay.bounds)
+            active.overlay.choose(active.overlay.bounds)
         }
     }
 
@@ -52,6 +58,13 @@ final class CaptureSession {
 
     func cancel() {
         close()
+    }
+
+    func record(_ rect: CGRect, options: RecordingOptions, on overlay: OverlayView) {
+        let screen = (overlay.window as? OverlayWindow)?.targetScreen
+        close()
+        guard let screen else { return }
+        ScreenRecorder.start(screen: screen, rect: rect == overlay.bounds ? nil : rect, options: options)
     }
 
     func finish(_ overlay: OverlayView, save: Bool, copy: Bool) {

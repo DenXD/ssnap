@@ -15,7 +15,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     private let windowRects: [CGRect]
     private weak var session: CaptureSession?
 
-    private enum Phase { case selecting, editing }
+    private enum Phase { case selecting, editing, recordSetup }
     private enum Drag {
         case none, selecting, crop
         case resizeSelection(handle: Int)
@@ -51,6 +51,8 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     private var textEdit: TextEdit?
 
     private lazy var toolbar = EditorToolbar(editor: self)
+    private lazy var setupBar = RecordingSetupBar(editor: self)
+    private(set) var recordingOptions = RecordingOptions.defaults
     private lazy var pixelated: CGImage? = Self.pixelate(screenImage, blockSize: 12 * scale)
 
     var pixelatedIfNeeded: CGImage? {
@@ -99,6 +101,44 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         window?.makeFirstResponder(self)
         session?.editingStarted(on: self)
         needsDisplay = true
+    }
+
+    func choose(_ rect: CGRect) {
+        if session?.recordsVideo == true {
+            startRecordSetup(rect)
+        } else {
+            startEditing(rect)
+        }
+    }
+
+    // MARK: - Recording setup
+
+    private func startRecordSetup(_ rect: CGRect) {
+        phase = .recordSetup
+        hoverRect = nil
+        state.selection = rect.intersection(bounds)
+        addSubview(setupBar)
+        refreshSetupBar()
+        window?.invalidateCursorRects(for: self)
+        window?.makeFirstResponder(self)
+        session?.editingStarted(on: self)
+        needsDisplay = true
+    }
+
+    func setRecordingOptions(_ options: RecordingOptions) {
+        recordingOptions = options
+        refreshSetupBar()
+        window?.makeFirstResponder(self)
+    }
+
+    func startRecording() {
+        session?.record(state.selection, options: recordingOptions, on: self)
+    }
+
+    private func refreshSetupBar() {
+        let size = ScreenRecorder.outputSize(points: state.selection.size, scale: scale, options: recordingOptions)
+        setupBar.refresh(options: recordingOptions, outputSize: size)
+        layoutToolbar()
     }
 
     // MARK: - Toolbar actions
@@ -200,8 +240,9 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     }
 
     private func layoutToolbar() {
-        guard phase == .editing else { return }
-        let size = toolbar.fittingSize
+        guard phase != .selecting else { return }
+        let bar: NSView = phase == .editing ? toolbar : setupBar
+        let size = bar.fittingSize
         let sel = state.selection
         let x = min(max(sel.midX - size.width / 2, bounds.minX + 8), bounds.maxX - size.width - 8)
         var y = sel.minY - size.height - 10
@@ -209,7 +250,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             y = sel.maxY + 10
             if y + size.height > bounds.maxY - 8 { y = sel.minY + 10 }
         }
-        toolbar.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
+        bar.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
         window?.invalidateCursorRects(for: self)
     }
 
@@ -361,6 +402,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             dragOrigin = state.selection
             return
         }
+        guard phase == .editing else { return }
 
         switch tool {
         case .select:
@@ -419,7 +461,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             cropRect = CGRect(from: dragStart, to: p)
         case .resizeSelection(let handle):
             state.selection = resized(dragOrigin, handle: handle, to: p)
-            layoutToolbar()
+            if phase == .recordSetup { refreshSetupBar() } else { layoutToolbar() }
         case .drawing(let id):
             update(id) { a in
                 if a.kind == .pen || a.kind == .highlighter {
@@ -441,9 +483,9 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         switch drag {
         case .selecting:
             if !didDrag {
-                startEditing(hoverRect ?? bounds)
+                choose(hoverRect ?? bounds)
             } else if state.selection.width >= 4 && state.selection.height >= 4 {
-                startEditing(state.selection)
+                choose(state.selection)
             } else {
                 state.selection = .zero
             }
@@ -475,6 +517,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             return
         case 36, 76: // return, enter
             if phase == .editing { finishWithDoneAction() }
+            if phase == .recordSetup { startRecording() }
             return
         case 51, 117: // delete, forward delete
             deleteSelected()
@@ -529,7 +572,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
     private var focusRect: CGRect? {
         switch phase {
-        case .editing:
+        case .editing, .recordSetup:
             return state.selection
         case .selecting:
             if case .selecting = drag, didDrag { return state.selection }
@@ -567,6 +610,9 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             drawSizeLabel(for: focus)
         }
 
+        if phase == .recordSetup {
+            selectionHandles(state.selection).forEach { drawHandle(at: $0, square: true) }
+        }
         if phase == .editing {
             selectionHandles(state.selection).forEach { drawHandle(at: $0, square: true) }
             if let a = selectedAnnotation {
@@ -588,7 +634,8 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
 
         if phase == .selecting, !didDrag {
-            drawHint("Drag to select an area  ·  Click a window  ·  Click empty space for full screen  ·  Esc to cancel")
+            let action = session?.recordsVideo == true ? "Drag to select an area to record" : "Drag to select an area"
+            drawHint("\(action)  ·  Click a window  ·  Click empty space for full screen  ·  Esc to cancel")
         }
     }
 
