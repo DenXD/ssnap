@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="830" viewBox="0 0 1440 830" role="img" aria-label="Region screenshot selection overlay concept">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#101B30"/><stop offset="1" stop-color="#0B1121"/></linearGradient><linearGradient id="preview" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1D3A53"/><stop offset="1" stop-color="#1A2442"/></linearGradient><filter id="shadow" x="-30%" y="-30%" width="170%" height="180%"><feDropShadow dx="0" dy="10" stdDeviation="18" flood-opacity="0.34"/></filter></defs>
+<rect x="0" y="0" width="1440" height="830" rx="0" fill="#121A2A" opacity="1"/>
+<rect x="0" y="0" width="1440" height="57" rx="0" fill="#263248" opacity="1"/>
+<text x="37" y="38" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="22" font-weight="650" text-anchor="start">Desktop capture overlay</text>
+<text x="1395" y="37" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="500" text-anchor="end">ESC to cancel</text>
+<rect x="70" y="99" width="1300" height="640" rx="17" fill="#17243B" opacity="1"/>
+<rect x="104" y="128" width="250" height="44" rx="8" fill="#2D3E58" opacity="1"/>
+<text x="126" y="158" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="650" text-anchor="start">Project Workspace</text>
+<rect x="106" y="208" width="210" height="47" rx="9" fill="#26364E" opacity="1"/>
+<text x="135" y="239" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="18" font-weight="600" text-anchor="start">Dashboard</text>
+<rect x="106" y="272" width="210" height="47" rx="9" fill="#1C2B41" opacity="1"/>
+<text x="135" y="303" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="18" font-weight="600" text-anchor="start">Issues</text>
+<rect x="106" y="336" width="210" height="47" rx="9" fill="#1C2B41" opacity="1"/>
+<text x="135" y="367" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="18" font-weight="600" text-anchor="start">Reports</text>
+<rect x="106" y="400" width="210" height="47" rx="9" fill="#1C2B41" opacity="1"/>
+<text x="135" y="431" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="18" font-weight="600" text-anchor="start">Settings</text>
+<rect x="389" y="131" width="932" height="87" rx="15" fill="#22334B" opacity="1"/>
+<text x="427" y="168" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="29" font-weight="700" text-anchor="start">Weekly overview</text>
+<text x="427" y="197" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="400" text-anchor="start">Your team metrics for this sprint</text>
+<rect x="393" y="244" width="282" height="130" rx="14" fill="#283B56" opacity="1"/>
+<text x="416" y="283" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="400" text-anchor="start">Completed</text>
+<text x="416" y="343" fill="#56D9A0" font-family="Inter,Arial,Helvetica,sans-serif" font-size="44" font-weight="750" text-anchor="start">38</text>
+<rect x="701" y="244" width="282" height="130" rx="14" fill="#283B56" opacity="1"/>
+<text x="724" y="283" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="400" text-anchor="start">In progress</text>
+<text x="724" y="343" fill="#FFD86D" font-family="Inter,Arial,Helvetica,sans-serif" font-size="44" font-weight="750" text-anchor="start">12</text>
+<rect x="1009" y="244" width="282" height="130" rx="14" fill="#283B56" opacity="1"/>
+<text x="1032" y="283" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="400" text-anchor="start">Blocked</text>
+<text x="1032" y="343" fill="#FF887F" font-family="Inter,Arial,Helvetica,sans-serif" font-size="44" font-weight="750" text-anchor="start">3</text>
+<rect x="393" y="405" width="888" height="270" rx="14" fill="#22344F" opacity="1"/>
+<text x="425" y="451" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="24" font-weight="650" text-anchor="start">Activity trend</text>
+<rect x="445" y="570" width="36" height="62" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="515" y="539" width="36" height="93" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="585" y="555" width="36" height="77" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="655" y="493" width="36" height="139" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="725" y="516" width="36" height="116" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="795" y="484" width="36" height="148" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="865" y="524" width="36" height="108" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="935" y="477" width="36" height="155" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="1005" y="512" width="36" height="120" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="1075" y="468" width="36" height="164" rx="5" fill="#4D91AF" opacity="1"/>
+<rect x="0" y="57" width="1440" height="164" rx="0" fill="#070B14" opacity="0.58"/>
+<rect x="0" y="221" width="367" height="488" rx="0" fill="#070B14" opacity="0.58"/>
+<rect x="1313" y="221" width="127" height="488" rx="0" fill="#070B14" opacity="0.58"/>
+<rect x="0" y="709" width="1440" height="121" rx="0" fill="#070B14" opacity="0.58"/>
+<rect x="367" y="221" width="946" height="488" rx="0" fill="none" opacity="1" stroke="#5CE0E6" stroke-width="4"/>
+<rect x="361" y="215" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="361" y="459.0" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="361" y="703" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="834.0" y="215" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="834.0" y="459.0" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="834.0" y="703" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="1307" y="215" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="1307" y="459.0" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="1307" y="703" width="12" height="12" rx="2" fill="#EDF4FF" opacity="1"/>
+<rect x="377" y="164" width="270" height="40" rx="10" fill="#0B1020" opacity="1" stroke="#34435E" stroke-width="1"/>
+<text x="397" y="191" fill="#5CE0E6" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="700" text-anchor="start">946 x 488 px  |  Region</text>
+<rect x="401" y="729" width="629" height="66" rx="16" fill="#151D30" opacity="1" stroke="#34435E" stroke-width="2"/>
+<rect x="431" y="749" width="30" height="24" rx="3" fill="none" opacity="1" stroke="#5CE0E6" stroke-width="2"/>
+<circle cx="453" cy="756" r="3" fill="#5CE0E6" opacity="1"/>
+<path d="M434 770l10 -11 7 8 5 -5 3 6" fill="none" stroke="#5CE0E6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<text x="469" y="771" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="600" text-anchor="start">Region</text>
+<rect x="581" y="749" width="30" height="24" rx="3" fill="none" opacity="1" stroke="#95A4BB" stroke-width="2"/>
+<circle cx="603" cy="756" r="3" fill="#95A4BB" opacity="1"/>
+<path d="M584 770l10 -11 7 8 5 -5 3 6" fill="none" stroke="#95A4BB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<text x="619" y="771" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="600" text-anchor="start">Window</text>
+<rect x="731" y="749" width="23" height="20" rx="4" fill="none" opacity="1" stroke="#95A4BB" stroke-width="2"/>
+<path d="M754 755l9 -6 v20 l-9 -6" fill="none" stroke="#95A4BB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<text x="769" y="771" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="600" text-anchor="start">Record</text>
+<rect x="890" y="747" width="12" height="21" rx="6" fill="none" opacity="1" stroke="#95A4BB" stroke-width="2"/>
+<path d="M884 761q0 17 12 17 q12 0 12 -17 M896 778v7" fill="none" stroke="#95A4BB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<text x="919" y="771" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="600" text-anchor="start">Audio</text>
+</svg>

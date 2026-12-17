@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1550" height="950" viewBox="0 0 1550 950" role="img" aria-label="Capture app architecture with shared Rust core and native platform adapters">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#101B30"/><stop offset="1" stop-color="#0B1121"/></linearGradient><linearGradient id="preview" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1D3A53"/><stop offset="1" stop-color="#1A2442"/></linearGradient><filter id="shadow" x="-30%" y="-30%" width="170%" height="180%"><feDropShadow dx="0" dy="10" stdDeviation="18" flood-opacity="0.34"/></filter></defs>
+<rect x="0" y="0" width="1550" height="950" rx="0" fill="url(#bg)" opacity="1"/>
+<text x="78" y="84" fill="#5CE0E6" font-family="Inter,Arial,Helvetica,sans-serif" font-size="20" font-weight="750" text-anchor="start" letter-spacing="3">SYSTEM ARCHITECTURE</text>
+<text x="78" y="139" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="43" font-weight="750" text-anchor="start">Shared core. Native capture.</text>
+<rect x="224" y="196" width="1102" height="132" rx="20" fill="#243551" opacity="1" stroke="#526D94" stroke-width="2"/>
+<text x="775" y="244" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="25" font-weight="750" text-anchor="middle">TAURI + REACT / TYPESCRIPT UI</text>
+<text x="775" y="284" fill="#C0CFE5" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="500" text-anchor="middle">Capture overlay  |  Screenshot editor  |  Video timeline  |  Clipboard search</text>
+<line x1="775" y1="328" x2="775" y2="366" stroke="#5CE0E6" stroke-width="4" stroke-linecap="round" opacity="1"/>
+<path d="M761 352 l14 15 14 -15" fill="none" stroke="#5CE0E6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="224" y="372" width="1102" height="146" rx="20" fill="#273B50" opacity="1" stroke="#5CE0E6" stroke-width="3"/>
+<text x="775" y="424" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="28" font-weight="800" text-anchor="middle">SHARED RUST APPLICATION CORE</text>
+<text x="775" y="469" fill="#BCD3E0" font-family="Inter,Arial,Helvetica,sans-serif" font-size="20" font-weight="500" text-anchor="middle">App state  |  History  |  Projects  |  Job queue  |  Hotkeys  |  Media orchestration</text>
+<path d="M775 518 v43 H438 v26 M775 561 H1112 v26" fill="none" stroke="#5CE0E6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="167" y="593" width="558" height="166" rx="19" fill="#1B2A40" opacity="1" stroke="#A78BFA" stroke-width="2"/>
+<rect x="825" y="593" width="558" height="166" rx="19" fill="#1B2A40" opacity="1" stroke="#56D9A0" stroke-width="2"/>
+<text x="446" y="644" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="27" font-weight="750" text-anchor="middle">macOS adapter</text>
+<text x="446" y="689" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="500" text-anchor="middle">ScreenCaptureKit  /  AppKit</text>
+<text x="446" y="719" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="500" text-anchor="middle">VideoToolbox  /  NSPasteboard</text>
+<text x="1104" y="644" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="27" font-weight="750" text-anchor="middle">Windows adapter</text>
+<text x="1104" y="689" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="18" font-weight="500" text-anchor="middle">Windows.Graphics.Capture / Win32</text>
+<text x="1104" y="719" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="500" text-anchor="middle">Media Foundation / WASAPI</text>
+<path d="M446 759 v39 H775 M1104 759 v39 H775 M775 798 v24" fill="none" stroke="#5CE0E6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="239" y="826" width="1072" height="91" rx="17" fill="#263B3E" opacity="1" stroke="#56D9A0" stroke-width="2"/>
+<text x="775" y="865" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="23" font-weight="750" text-anchor="middle">LOCAL STORAGE + MEDIA PIPELINE</text>
+<text x="775" y="897" fill="#BCE2D1" font-family="Inter,Arial,Helvetica,sans-serif" font-size="18" font-weight="500" text-anchor="middle">SQLite  |  AVIF  |  MP4/WebM  |  JSON edit projects  |  Temporary working files</text>
+</svg>

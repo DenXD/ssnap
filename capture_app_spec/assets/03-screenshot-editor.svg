@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-label="Screenshot annotation editor user interface">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#101B30"/><stop offset="1" stop-color="#0B1121"/></linearGradient><linearGradient id="preview" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1D3A53"/><stop offset="1" stop-color="#1A2442"/></linearGradient><filter id="shadow" x="-30%" y="-30%" width="170%" height="180%"><feDropShadow dx="0" dy="10" stdDeviation="18" flood-opacity="0.34"/></filter></defs>
+<rect x="0" y="0" width="1600" height="1000" rx="0" fill="#0B1020" opacity="1"/>
+<rect x="28" y="28" width="1544" height="939" rx="20" fill="#151D30" opacity="1" stroke="#34435E" stroke-width="2"/>
+<rect x="28" y="28" width="1544" height="60" rx="14" fill="#172035" opacity="1"/>
+<rect x="28" y="72" width="1544" height="16" rx="0" fill="#172035" opacity="1"/>
+<circle cx="54" cy="58" r="7" fill="#FF887F" opacity="1"/>
+<circle cx="76" cy="58" r="7" fill="#FFD86D" opacity="1"/>
+<circle cx="98" cy="58" r="7" fill="#56D9A0" opacity="1"/>
+<text x="134" y="67" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="22" font-weight="650" text-anchor="start">Screenshot Editor</text>
+<text x="1542" y="67" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="16" font-weight="500" text-anchor="end">Screenshot 2026-10-19  |  1440 x 900</text>
+<rect x="49" y="112" width="85" height="770" rx="17" fill="#10192B" opacity="1"/>
+<rect x="61" y="133" width="61" height="57" rx="12" fill="none" opacity="1"/>
+<path d="M77 145 l0 22 6 -6 7 13 6 -3 -7 -12 9 -1z" fill="none" stroke="#95A4BB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="61" y="219" width="61" height="57" rx="12" fill="none" opacity="1"/>
+<path d="M82 231 v24 h25 M77 237 h24 v24" fill="none" stroke="#95A4BB" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="61" y="305" width="61" height="57" rx="12" fill="none" opacity="1"/>
+<path d="M79 343 L104 318 M92 318h12v12" fill="none" stroke="#95A4BB" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="61" y="391" width="61" height="57" rx="12" fill="#254356" opacity="1"/>
+<path d="M81 428 l6 -2 19 -19 -5 -5 -19 19 z" fill="none" stroke="#5CE0E6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="61" y="477" width="61" height="57" rx="12" fill="none" opacity="1"/>
+<path d="M80 514 l22 -22 6 6 -22 22z" fill="none" stroke="#95A4BB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="61" y="563" width="61" height="57" rx="12" fill="none" opacity="1"/>
+<text x="87" y="602" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="31" font-weight="700" text-anchor="start">T</text>
+<rect x="61" y="649" width="61" height="57" rx="12" fill="none" opacity="1"/>
+<rect x="78" y="665" width="30" height="24" rx="3" fill="none" opacity="1" stroke="#95A4BB" stroke-width="2"/>
+<circle cx="100" cy="672" r="3" fill="#95A4BB" opacity="1"/>
+<path d="M81 686l10 -11 7 8 5 -5 3 6" fill="none" stroke="#95A4BB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="164" y="112" width="1360" height="756" rx="12" fill="#0B1323" opacity="1"/>
+<rect x="208" y="158" width="1268" height="642" rx="8" fill="#EAF1F8" opacity="1"/>
+<rect x="208" y="158" width="1268" height="69" rx="7" fill="#23314A" opacity="1"/>
+<text x="246" y="204" fill="#F7F9FD" font-family="Inter,Arial,Helvetica,sans-serif" font-size="28" font-weight="700" text-anchor="start">Sprint Dashboard</text>
+<text x="1434" y="202" fill="#C6D3E7" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="600" text-anchor="end">Overview   Activity   Settings</text>
+<text x="259" y="292" fill="#28364B" font-family="Inter,Arial,Helvetica,sans-serif" font-size="29" font-weight="750" text-anchor="start">Delivery overview</text>
+<text x="259" y="326" fill="#65748A" font-family="Inter,Arial,Helvetica,sans-serif" font-size="18" font-weight="400" text-anchor="start">Track progress for the current sprint</text>
+<rect x="257" y="367" width="367" height="146" rx="12" fill="#FFFFFF" opacity="1" stroke="#D9E2EE" stroke-width="2"/>
+<text x="285" y="409" fill="#516276" font-family="Inter,Arial,Helvetica,sans-serif" font-size="21" font-weight="600" text-anchor="start">Completed tasks</text>
+<text x="285" y="478" fill="#1E2F46" font-family="Inter,Arial,Helvetica,sans-serif" font-size="48" font-weight="750" text-anchor="start">38</text>
+<circle cx="567" cy="468" r="17" fill="#56D9A0" opacity="1"/>
+<rect x="652" y="367" width="367" height="146" rx="12" fill="#FFFFFF" opacity="1" stroke="#D9E2EE" stroke-width="2"/>
+<text x="680" y="409" fill="#516276" font-family="Inter,Arial,Helvetica,sans-serif" font-size="21" font-weight="600" text-anchor="start">Open issues</text>
+<text x="680" y="478" fill="#1E2F46" font-family="Inter,Arial,Helvetica,sans-serif" font-size="48" font-weight="750" text-anchor="start">12</text>
+<circle cx="962" cy="468" r="17" fill="#FFD86D" opacity="1"/>
+<rect x="1047" y="367" width="367" height="146" rx="12" fill="#FFFFFF" opacity="1" stroke="#D9E2EE" stroke-width="2"/>
+<text x="1075" y="409" fill="#516276" font-family="Inter,Arial,Helvetica,sans-serif" font-size="21" font-weight="600" text-anchor="start">Quality score</text>
+<text x="1075" y="478" fill="#1E2F46" font-family="Inter,Arial,Helvetica,sans-serif" font-size="48" font-weight="750" text-anchor="start">96%</text>
+<circle cx="1357" cy="468" r="17" fill="#A78BFA" opacity="1"/>
+<rect x="256" y="543" width="760" height="197" rx="12" fill="#FFFFFF" opacity="1" stroke="#D9E2EE" stroke-width="2"/>
+<text x="285" y="591" fill="#22334F" font-family="Inter,Arial,Helvetica,sans-serif" font-size="24" font-weight="750" text-anchor="start">Latest updates</text>
+<circle cx="293" cy="626" r="7" fill="#B7C5D3" opacity="1"/>
+<text x="314" y="631" fill="#384B63" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="400" text-anchor="start">Review API integration</text>
+<circle cx="293" cy="665" r="7" fill="#56D9A0" opacity="1"/>
+<text x="314" y="670" fill="#384B63" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="400" text-anchor="start">Publish release notes</text>
+<circle cx="293" cy="704" r="7" fill="#B7C5D3" opacity="1"/>
+<text x="314" y="709" fill="#384B63" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="400" text-anchor="start">Resolve mobile layout bug</text>
+<rect x="1040" y="543" width="397" height="197" rx="12" fill="#E9F5FB" opacity="1"/>
+<text x="1070" y="592" fill="#22334F" font-family="Inter,Arial,Helvetica,sans-serif" font-size="23" font-weight="750" text-anchor="start">Next milestone</text>
+<text x="1070" y="646" fill="#43607B" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="400" text-anchor="start">Launch readiness</text>
+<rect x="1070" y="671" width="297" height="18" rx="9" fill="#CADDEC" opacity="1"/>
+<rect x="1070" y="671" width="222" height="18" rx="9" fill="#66B9D8" opacity="1"/>
+<ellipse cx="1248" cy="449" rx="154" ry="63" transform="rotate(-7 1248 449)" fill="none" stroke="#FA626B" stroke-width="8"/>
+<rect x="307" y="652" width="260" height="17" rx="3" fill="#FFD86D" opacity="0.42"/>
+<path d="M1172 619 C1128 590 1069 551 988 489 M1008 486 L988 489 996 509" fill="none" stroke="#5CE0E6" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="781" y="646" width="178" height="42" rx="5" fill="#C7D2DD" opacity="0.93"/>
+<line x1="795" y1="656" x2="943" y2="656" stroke="#A0ADB9" stroke-width="3" stroke-linecap="round" opacity="0.56"/>
+<line x1="795" y1="660" x2="943" y2="660" stroke="#A0ADB9" stroke-width="3" stroke-linecap="round" opacity="0.56"/>
+<line x1="795" y1="664" x2="943" y2="664" stroke="#A0ADB9" stroke-width="3" stroke-linecap="round" opacity="0.56"/>
+<line x1="795" y1="668" x2="943" y2="668" stroke="#A0ADB9" stroke-width="3" stroke-linecap="round" opacity="0.56"/>
+<line x1="795" y1="672" x2="943" y2="672" stroke="#A0ADB9" stroke-width="3" stroke-linecap="round" opacity="0.56"/>
+<line x1="795" y1="676" x2="943" y2="676" stroke="#A0ADB9" stroke-width="3" stroke-linecap="round" opacity="0.56"/>
+<line x1="795" y1="680" x2="943" y2="680" stroke="#A0ADB9" stroke-width="3" stroke-linecap="round" opacity="0.56"/>
+<rect x="1154" y="267" width="268" height="50" rx="10" fill="#FF887F" opacity="1"/>
+<text x="1288" y="300" fill="#17202D" font-family="Inter,Arial,Helvetica,sans-serif" font-size="20" font-weight="700" text-anchor="middle">Fix before release</text>
+<path d="M1190 316 L1237 379" fill="none" stroke="#FF887F" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="1"/>
+<rect x="165" y="893" width="1359" height="52" rx="10" fill="#131E31" opacity="1"/>
+<text x="194" y="928" fill="#EDF4FF" font-family="Inter,Arial,Helvetica,sans-serif" font-size="19" font-weight="700" text-anchor="start">Pen  -  4 px</text>
+<circle cx="422" cy="917" r="12" fill="#5CE0E6" opacity="1" stroke="#EDF4FF" stroke-width="2"/>
+<circle cx="467" cy="917" r="12" fill="#FF887F" opacity="1" stroke="none" stroke-width="2"/>
+<circle cx="512" cy="917" r="12" fill="#FFD86D" opacity="1" stroke="none" stroke-width="2"/>
+<circle cx="557" cy="917" r="12" fill="#A78BFA" opacity="1" stroke="none" stroke-width="2"/>
+<circle cx="602" cy="917" r="12" fill="#56D9A0" opacity="1" stroke="none" stroke-width="2"/>
+<text x="1130" y="928" fill="#95A4BB" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="400" text-anchor="start">Undo    Redo    Reset</text>
+<rect x="1332" y="900" width="165" height="39" rx="11" fill="#56D9A0" opacity="1"/>
+<text x="1415" y="927" fill="#0A1926" font-family="Inter,Arial,Helvetica,sans-serif" font-size="17" font-weight="750" text-anchor="middle">Save &amp; Copy</text>
+</svg>
