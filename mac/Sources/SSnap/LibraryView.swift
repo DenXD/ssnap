@@ -247,6 +247,11 @@ struct LibraryView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Spacer()
+            Text("v\(Updater.currentVersion)")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .help("SSnap version")
+                .accessibilityIdentifier("ssnap-library-version")
             Button("Quit") { NSApp.terminate(nil) }
                 .buttonStyle(.borderless)
                 .accessibilityIdentifier("ssnap-library-quit")

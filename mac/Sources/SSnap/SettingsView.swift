@@ -171,8 +171,11 @@ struct SettingsView: View {
             }
 
             Section("After capture") {
-                Picker("Done button", selection: $settings.doneAction) {
+                Picker("Captures", selection: $settings.doneAction) {
                     ForEach(DoneAction.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("Then", selection: $settings.afterCapture) {
+                    ForEach(AfterCapture.allCases) { Text($0.title).tag($0) }
                 }
                 Toggle("Play sound", isOn: $settings.playSound)
                 Toggle("Show confirmation", isOn: $settings.showConfirmation)

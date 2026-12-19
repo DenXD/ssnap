@@ -214,6 +214,19 @@ enum DoneAction: String, CaseIterable, Identifiable {
     }
 }
 
+/// What appears after a screenshot is saved and copied.
+enum AfterCapture: String, CaseIterable, Identifiable {
+    case preview, editor, nothing
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .preview: "Show preview in the corner"
+        case .editor: "Open the editor"
+        case .nothing: "Nothing"
+        }
+    }
+}
+
 enum RetinaScaling: String, CaseIterable, Identifiable {
     case original, downscale
     var id: String { rawValue }
@@ -236,6 +249,7 @@ final class AppSettings: ObservableObject {
     @Published var retinaScaling: RetinaScaling { didSet { defaults.set(retinaScaling.rawValue, forKey: "retinaScaling") } }
     @Published var saveProject: Bool { didSet { defaults.set(saveProject, forKey: "saveProject") } }
     @Published var doneAction: DoneAction { didSet { defaults.set(doneAction.rawValue, forKey: "doneAction") } }
+    @Published var afterCapture: AfterCapture { didSet { defaults.set(afterCapture.rawValue, forKey: "afterCapture") } }
     @Published var playSound: Bool { didSet { defaults.set(playSound, forKey: "playSound") } }
     @Published var showConfirmation: Bool { didSet { defaults.set(showConfirmation, forKey: "showConfirmation") } }
     @Published var showsCursor: Bool { didSet { defaults.set(showsCursor, forKey: "showsCursor") } }
@@ -269,7 +283,7 @@ final class AppSettings: ObservableObject {
         defaults.register(defaults: [
             "fileNamePrefix": "SSnap", "imageFormat": ImageFormat.png.rawValue, "quality": 0.9,
             "retinaScaling": RetinaScaling.original.rawValue, "saveProject": true,
-            "doneAction": DoneAction.saveAndCopy.rawValue, "playSound": true, "showConfirmation": true,
+            "doneAction": DoneAction.saveAndCopy.rawValue, "afterCapture": AfterCapture.preview.rawValue, "playSound": true, "showConfirmation": true,
             "showsCursor": false, "checkForUpdates": true, "videoCodec": VideoCodec.hevc.rawValue, "videoQuality": 0.65, "videoFrameRate": 30,
             "videoResolution": VideoResolution.standard.rawValue, "videoReencode": VideoReencode.off.rawValue,
             "videoReencodeQuality": 0.65, "videoReencodeSpeed": EncodeSpeed.balanced.rawValue,
@@ -283,6 +297,7 @@ final class AppSettings: ObservableObject {
         retinaScaling = RetinaScaling(rawValue: defaults.string(forKey: "retinaScaling") ?? "") ?? .original
         saveProject = defaults.bool(forKey: "saveProject")
         doneAction = DoneAction(rawValue: defaults.string(forKey: "doneAction") ?? "") ?? .saveAndCopy
+        afterCapture = AfterCapture(rawValue: defaults.string(forKey: "afterCapture") ?? "") ?? .preview
         playSound = defaults.bool(forKey: "playSound")
         showConfirmation = defaults.bool(forKey: "showConfirmation")
         showsCursor = defaults.bool(forKey: "showsCursor")
@@ -314,6 +329,7 @@ final class AppSettings: ObservableObject {
         retinaScaling = .original
         saveProject = true
         doneAction = .saveAndCopy
+        afterCapture = .preview
         playSound = true
         showConfirmation = true
         showsCursor = false

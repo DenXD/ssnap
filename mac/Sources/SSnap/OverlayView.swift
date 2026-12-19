@@ -146,13 +146,17 @@ final class OverlayView: NSView, NSTextFieldDelegate {
                       width: size.width, height: size.height)
     }
 
+    /// A screenshot is saved right away; annotating happens afterwards in the editor window.
     func choose(_ rect: CGRect) {
         if host?.recordsVideo == true {
             startRecordSetup(rect)
         } else {
-            startEditing(rect)
+            state.selection = rect.intersection(bounds)
+            finishWithDoneAction()
         }
     }
+
+    var hasChanges: Bool { !undoStack.isEmpty }
 
     // MARK: - Recording setup
 

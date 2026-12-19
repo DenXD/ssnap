@@ -74,8 +74,7 @@ final class CaptureSession: OverlayHost {
                                     scale: overlay.scale, selection: state.selection, annotations: state.annotations)
         close()
         guard let image else { return }
-        Exporter.deliver(image: image, source: overlay.screenImage, scale: overlay.scale, canvasSize: overlay.bounds.size,
-                         state: state, save: save, copy: copy, screen: screen)
+        Exporter.deliver(image: image, scale: overlay.scale, save: save, copy: copy, screen: screen)
     }
 
     private func close() {

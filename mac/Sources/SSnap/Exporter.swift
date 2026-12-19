@@ -49,11 +49,13 @@ enum Exporter {
         return ctx.makeImage()
     }
 
-    static func deliver(image: CGImage, source: CGImage, scale: CGFloat, canvasSize: CGSize, state: EditorState,
-                        save: Bool, copy: Bool, screen: NSScreen?) {
+    /// Saves and/or copies a new capture, then shows what `afterCapture` asks for. A copy-only capture is still
+    /// written to a temporary folder so the preview and the editor can open it.
+    static func deliver(image: CGImage, scale: CGFloat, save: Bool, copy: Bool, screen: NSScreen?) {
         let settings = AppSettings.shared
-        let screen = screen?.visibleFrame
-        let notify = { (text: String) in if settings.showConfirmation { Toast.show(text, on: screen) } }
+        let after = settings.afterCapture
+        let visibleFrame = screen?.visibleFrame
+        let notify = { (text: String) in if settings.showConfirmation && after == .nothing { Toast.show(text, on: visibleFrame) } }
 
         let downscale = settings.retinaScaling == .downscale && scale > 1
         let output = downscale ? downscaled(image, by: scale) : image
@@ -62,24 +64,22 @@ enum Exporter {
 
         if copy {
             guard let png = encode(output, as: .png, scale: outputScale) else {
-                Toast.show("Could not encode image", on: screen)
+                Toast.show("Could not encode image", on: visibleFrame)
                 return
             }
             copyToClipboard(png: png, image: output)
         }
-        guard save else {
-            notify("Copied to clipboard")
-            return
-        }
 
-        let format = settings.imageFormat
+        let format = save ? settings.imageFormat : .png
         let quality = format.isLossy ? settings.quality : nil
-        let root = settings.saveDirectory
+        let root = save ? settings.saveDirectory : FileManager.default.temporaryDirectory.appendingPathComponent("SSnap", isDirectory: true)
         let projects = root.appendingPathComponent("Projects", isDirectory: true)
         let name = uniqueName(prefix: settings.fileNamePrefix, ext: format.fileExtension, in: root)
-        let project = settings.saveProject
+        // The source is the captured area at full resolution, without annotations: the editor starts from it.
+        let canvas = CGRect(x: 0, y: 0, width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        let project = save && settings.saveProject
             ? ProjectFile(createdAt: Date(), image: "\(name).\(format.fileExtension)", source: "Projects/\(name)-source.png",
-                          scale: scale, canvasSize: canvasSize, crop: state.selection, annotations: state.annotations)
+                          scale: scale, canvasSize: canvas.size, crop: canvas, annotations: [])
             : nil
         let folderName = root.lastPathComponent
 
@@ -97,17 +97,22 @@ enum Exporter {
                     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                     encoder.dateEncodingStrategy = .iso8601
                     try encoder.encode(project).write(to: projects.appendingPathComponent("\(name).json"))
-                    if let sourcePNG = encode(source, as: .png, scale: scale) {
+                    if let sourcePNG = encode(image, as: .png, scale: scale) {
                         try sourcePNG.write(to: root.appendingPathComponent(project.source))
                     }
                 }
                 await MainActor.run {
-                    notify(copy ? "Copied & saved" : "Saved to \(folderName)")
-                    NotificationCenter.default.post(name: .libraryChanged, object: nil)
-                    Transcoder.shared.enqueueImage(imageURL)
+                    notify(!save ? "Copied to clipboard" : copy ? "Copied & saved" : "Saved to \(folderName)")
+                    if save { NotificationCenter.default.post(name: .libraryChanged, object: nil) }
+                    // Re-encoding renames the file, so it waits until the preview or the editor is done with it.
+                    switch after {
+                    case .preview: CapturePreview.show(imageURL, image: output, in: visibleFrame)
+                    case .editor: MediaWindowController.shared.show(imageURL)
+                    case .nothing: if save { Transcoder.shared.enqueueImage(imageURL) }
+                    }
                 }
             } catch {
-                await MainActor.run { Toast.show("Save failed: \(error.localizedDescription)", on: screen) }
+                await MainActor.run { Toast.show("Save failed: \(error.localizedDescription)", on: visibleFrame) }
             }
         }
     }

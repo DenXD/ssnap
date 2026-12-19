@@ -1,7 +1,8 @@
 import AppKit
 import AVKit
 
-/// In-app window that shows a capture and switches into its editor. ← and → step through the library.
+/// In-app window for captures. Screenshots open straight in the editor; videos open in a player
+/// with an Edit button, and ← and → step through the library.
 final class MediaWindowController: NSObject, NSWindowDelegate {
     static let shared = MediaWindowController()
 
@@ -12,15 +13,44 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
 
     func show(_ url: URL) {
         if window == nil { makeWindow() }
+        guard confirmDiscardingChanges() else { return }
         self.url = url
-        showViewer()
+        if Self.isVideo(url) || isBusy(url) {
+            showViewer()
+        } else {
+            edit()
+        }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
 
     func edit(_ url: URL) {
         show(url)
-        edit()
+        if Self.isVideo(url) { edit() }
+    }
+
+    private static func isVideo(_ url: URL) -> Bool {
+        LibraryStore.videoExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    private func isBusy(_ url: URL) -> Bool {
+        Transcoder.shared.progress[url] != nil || ScreenRecorder.current?.url == url
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        confirmDiscardingChanges()
+    }
+
+    /// Asks before unsaved annotations on a screenshot are thrown away.
+    private func confirmDiscardingChanges() -> Bool {
+        guard let editor = window?.contentView as? ImageEditorView, editor.overlay.hasChanges else { return true }
+        return ImageEditorView.confirmDiscard()
+    }
+
+    /// Swaps the window's content; a screenshot editor going away hands its file to background re-encoding.
+    private func setContent(_ view: NSView?) {
+        (window?.contentView as? ImageEditorView)?.release()
+        window?.contentView = view
     }
 
     private func makeWindow() {
@@ -41,7 +71,7 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         player?.pause()
         player = nil
         isEditing = false
-        window?.contentView = nil
+        setContent(nil)
     }
 
     // MARK: - Viewer
@@ -57,7 +87,7 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         isEditing = false
         window.title = url.deletingPathExtension().lastPathComponent
 
-        let isVideo = LibraryStore.videoExtensions.contains(url.pathExtension.lowercased())
+        let isVideo = Self.isVideo(url)
         let media: NSView
         if isVideo {
             let playerView = AVPlayerView()
@@ -103,7 +133,7 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         bar.setHuggingPriority(.defaultLow, for: .horizontal)
         let root = MediaRootView(bar: bar, content: media)
         root.onArrow = { [weak self] in self?.step($0) }
-        window.contentView = root
+        setContent(root)
         window.makeFirstResponder(root)
     }
 
@@ -127,7 +157,7 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
 
     private func edit() {
         guard let url, let window, !isEditing else { return }
-        if Transcoder.shared.progress[url] != nil || ScreenRecorder.current?.url == url {
+        if isBusy(url) {
             let alert = NSAlert()
             alert.messageText = "This capture is still being written"
             alert.informativeText = "Wait until recording or background re-encoding finishes, then edit it."
@@ -135,12 +165,14 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
             return
         }
         player?.pause()
-        let done: (Bool) -> Void = { [weak self] _ in self?.showViewer() }
         let editor: NSView?
-        if LibraryStore.videoExtensions.contains(url.pathExtension.lowercased()) {
-            editor = VideoEditorView(url: url, onClose: done)
+        if Self.isVideo(url) {
+            editor = VideoEditorView(url: url) { [weak self] _ in self?.showViewer() }
+            resize(window, to: CGSize(width: 1100, height: 760))
         } else {
-            editor = ImageEditorView(url: url, onClose: done)
+            let imageEditor = ImageEditorView(url: url) { [weak window] _ in window?.close() }
+            if let imageEditor { resize(window, to: imageEditor.preferredSize) }
+            editor = imageEditor
         }
         guard let editor else {
             NSAlert(error: CocoaError(.fileReadCorruptFile)).beginSheetModal(for: window, completionHandler: nil)
@@ -148,8 +180,18 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         }
         player = nil
         isEditing = true
-        window.contentView = editor
+        window.title = url.deletingPathExtension().lastPathComponent
+        setContent(editor)
         window.makeFirstResponder((editor as? ImageEditorView)?.overlay ?? editor)
+    }
+
+    /// Fits the window to its content, within the screen, and centers it if it moved off.
+    private func resize(_ window: NSWindow, to size: CGSize) {
+        let area = (window.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let width = min(max(size.width, window.minSize.width), area.width * 0.92)
+        let height = min(max(size.height, window.minSize.height), area.height * 0.92)
+        window.setContentSize(CGSize(width: width.rounded(), height: height.rounded()))
+        if !area.contains(window.frame) || !window.isVisible { window.center() }
     }
 
     private func button(_ symbol: String, _ tip: String, _ id: String, action: @escaping () -> Void) -> NSButton {
@@ -263,6 +305,12 @@ final class ImageEditorView: NSView, OverlayHost {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// Room for the toolbar and the whole canvas at its actual size.
+    var preferredSize: CGSize {
+        let bar = overlay.toolbar.fittingSize
+        return CGSize(width: max(bar.width + 40, canvasSize.width + 32), height: canvasSize.height + bar.height + 36)
+    }
+
     override func layout() {
         super.layout()
         let toolbar = overlay.toolbar
@@ -288,6 +336,13 @@ final class ImageEditorView: NSView, OverlayHost {
     // MARK: OverlayHost
 
     func finish(_ overlay: OverlayView, save: Bool, copy: Bool) {
+        // Nothing drawn: the file on disk is already right, so only copy it.
+        if !overlay.hasChanges {
+            if copy { LibraryStore.shared.copy(LibraryItem(url: url, date: Date(), size: 0, isVideo: false)) }
+            if copy, AppSettings.shared.showConfirmation { Toast.show("Copied to clipboard", on: window?.screen?.visibleFrame) }
+            onClose(false)
+            return
+        }
         let state = overlay.state
         guard let rendered = Exporter.render(base: overlay.screenImage, context: overlay.renderContext, scale: overlay.scale,
                                              selection: state.selection, annotations: state.annotations) else { return }
@@ -315,7 +370,25 @@ final class ImageEditorView: NSView, OverlayHost {
     }
 
     func cancel() {
+        guard !overlay.hasChanges || Self.confirmDiscard() else { return }
         onClose(false)
+    }
+
+    static func confirmDiscard() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Discard your changes to this screenshot?"
+        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Keep Editing")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private var isReleased = false
+
+    /// The editor is done with the file: background re-encoding may now replace it. Safe to call more than once.
+    func release() {
+        guard !isReleased else { return }
+        isReleased = true
+        Transcoder.shared.enqueueImage(url)
     }
 
     private func write(_ image: CGImage, scale: CGFloat, state: EditorState) throws {
@@ -343,7 +416,6 @@ final class ImageEditorView: NSView, OverlayHost {
             try encoder.encode(updated).write(to: Self.projectURL(for: url))
         }
         NotificationCenter.default.post(name: .libraryChanged, object: nil)
-        Transcoder.shared.enqueueImage(url)
     }
 }
 
