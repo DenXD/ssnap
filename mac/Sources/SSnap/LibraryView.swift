@@ -38,6 +38,8 @@ final class LibraryStore: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     private var loading = Set<String>()
+    /// Called before a capture opens in the media window, so the menu bar popover can close.
+    var willOpen: (() -> Void)?
 
     private init() {
         NotificationCenter.default.publisher(for: .libraryChanged)
@@ -104,7 +106,13 @@ final class LibraryStore: ObservableObject {
     // MARK: - Actions
 
     func open(_ item: LibraryItem) {
-        NSWorkspace.shared.open(item.url)
+        willOpen?()
+        MediaWindowController.shared.show(item.url)
+    }
+
+    func edit(_ item: LibraryItem) {
+        willOpen?()
+        MediaWindowController.shared.edit(item.url)
     }
 
     func reveal(_ item: LibraryItem) {
@@ -133,7 +141,8 @@ final class LibraryStore: ObservableObject {
     func delete(_ item: LibraryItem) {
         let projects = item.url.deletingLastPathComponent().appendingPathComponent("Projects", isDirectory: true)
         let name = item.title
-        let related = [projects.appendingPathComponent("\(name).json"), projects.appendingPathComponent("\(name)-source.png")]
+        let related = ["\(name).json", "\(name)-source.png", "\(name).video.json", "\(name)-source.mp4", "\(name)-source.mov"]
+            .map { projects.appendingPathComponent($0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
         NSWorkspace.shared.recycle([item.url] + related) { [weak self] _, _ in
             DispatchQueue.main.async { self?.reload() }
@@ -371,6 +380,7 @@ private struct LibraryRow: View {
         .onTapGesture { store.open(item) }
         .contextMenu {
             Button("Open") { store.open(item) }
+            Button("Edit") { store.edit(item) }
             Button("Copy") { store.copy(item) }
             Button("Show in Finder") { store.reveal(item) }
             Divider()

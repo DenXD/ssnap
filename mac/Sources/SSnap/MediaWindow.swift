@@ -1,0 +1,356 @@
+import AppKit
+import AVKit
+
+/// In-app window that shows a capture and switches into its editor. ← and → step through the library.
+final class MediaWindowController: NSObject, NSWindowDelegate {
+    static let shared = MediaWindowController()
+
+    private var window: NSWindow?
+    private var url: URL?
+    private var player: AVPlayer?
+    private var isEditing = false
+
+    func show(_ url: URL) {
+        if window == nil { makeWindow() }
+        self.url = url
+        showViewer()
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func edit(_ url: URL) {
+        show(url)
+        edit()
+    }
+
+    private func makeWindow() {
+        let w = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1100, height: 760),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        w.identifier = NSUserInterfaceItemIdentifier("ssnap-media-window")
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.backgroundColor = NSColor(white: 0.08, alpha: 1)
+        w.minSize = CGSize(width: 900, height: 520)
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        w.setFrameAutosaveName("SSnapMediaWindow")
+        if !w.setFrameUsingName("SSnapMediaWindow") { w.center() }
+        window = w
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        player?.pause()
+        player = nil
+        isEditing = false
+        window?.contentView = nil
+    }
+
+    // MARK: - Viewer
+
+    private var item: LibraryItem? {
+        LibraryStore.shared.items.first { $0.url == url }
+    }
+
+    private func showViewer() {
+        guard let url, let window else { return }
+        player?.pause()
+        player = nil
+        isEditing = false
+        window.title = url.deletingPathExtension().lastPathComponent
+
+        let isVideo = LibraryStore.videoExtensions.contains(url.pathExtension.lowercased())
+        let media: NSView
+        if isVideo {
+            let playerView = AVPlayerView()
+            playerView.identifier = NSUserInterfaceItemIdentifier("ssnap-media-player")
+            playerView.controlsStyle = .inline
+            let player = AVPlayer(url: url)
+            playerView.player = player
+            self.player = player
+            media = playerView
+        } else {
+            let imageView = NSImageView()
+            imageView.identifier = NSUserInterfaceItemIdentifier("ssnap-media-image")
+            imageView.image = NSImage(contentsOf: url)
+            imageView.imageScaling = .scaleProportionallyDown
+            media = imageView
+        }
+
+        let items = LibraryStore.shared.visibleItems
+        let index = items.firstIndex { $0.url == url }
+        let previous = button("chevron.left", "Newer capture (←)", "ssnap-media-previous") { [weak self] in self?.step(-1) }
+        let next = button("chevron.right", "Older capture (→)", "ssnap-media-next") { [weak self] in self?.step(1) }
+        previous.isEnabled = (index ?? 0) > 0
+        next.isEnabled = index.map { $0 < items.count - 1 } ?? false
+
+        let edit = NSButton(title: "Edit", target: nil, action: nil)
+        edit.identifier = NSUserInterfaceItemIdentifier("ssnap-media-edit")
+        edit.bezelStyle = .push
+        edit.bezelColor = .controlAccentColor
+        edit.keyEquivalent = "e"
+        edit.keyEquivalentModifierMask = []
+        edit.toolTip = "Edit (E)"
+        edit.onClick { [weak self] in self?.edit() }
+
+        let bar = NSStackView(views: [
+            previous, next, NSView(),
+            button("doc.on.doc", "Copy", "ssnap-media-copy") { [weak self] in
+                if let item = self?.item { LibraryStore.shared.copy(item) }
+            },
+            button("folder", "Show in Finder", "ssnap-media-reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) },
+            button("trash", "Move to Trash", "ssnap-media-delete") { [weak self] in self?.deleteCurrent() },
+            edit,
+        ])
+        bar.setHuggingPriority(.defaultLow, for: .horizontal)
+        let root = MediaRootView(bar: bar, content: media)
+        root.onArrow = { [weak self] in self?.step($0) }
+        window.contentView = root
+        window.makeFirstResponder(root)
+    }
+
+    private func step(_ offset: Int) {
+        let items = LibraryStore.shared.visibleItems
+        guard !isEditing, let index = items.firstIndex(where: { $0.url == url }),
+              items.indices.contains(index + offset) else { return }
+        show(items[index + offset].url)
+    }
+
+    private func deleteCurrent() {
+        guard let item else { return }
+        let items = LibraryStore.shared.visibleItems
+        let index = items.firstIndex(of: item) ?? 0
+        let neighbour = items.indices.contains(index + 1) ? items[index + 1] : (index > 0 ? items[index - 1] : nil)
+        LibraryStore.shared.delete(item)
+        if let neighbour { show(neighbour.url) } else { window?.close() }
+    }
+
+    // MARK: - Editing
+
+    private func edit() {
+        guard let url, let window, !isEditing else { return }
+        if Transcoder.shared.progress[url] != nil || ScreenRecorder.current?.url == url {
+            let alert = NSAlert()
+            alert.messageText = "This capture is still being written"
+            alert.informativeText = "Wait until recording or background re-encoding finishes, then edit it."
+            alert.beginSheetModal(for: window, completionHandler: nil)
+            return
+        }
+        player?.pause()
+        let done: (Bool) -> Void = { [weak self] _ in self?.showViewer() }
+        let editor: NSView?
+        if LibraryStore.videoExtensions.contains(url.pathExtension.lowercased()) {
+            editor = VideoEditorView(url: url, onClose: done)
+        } else {
+            editor = ImageEditorView(url: url, onClose: done)
+        }
+        guard let editor else {
+            NSAlert(error: CocoaError(.fileReadCorruptFile)).beginSheetModal(for: window, completionHandler: nil)
+            return
+        }
+        player = nil
+        isEditing = true
+        window.contentView = editor
+        window.makeFirstResponder((editor as? ImageEditorView)?.overlay ?? editor)
+    }
+
+    private func button(_ symbol: String, _ tip: String, _ id: String, action: @escaping () -> Void) -> NSButton {
+        let b = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: tip)!, target: nil, action: nil)
+        b.identifier = NSUserInterfaceItemIdentifier(id)
+        b.bezelStyle = .texturedRounded
+        b.toolTip = tip
+        b.onClick(action)
+        return b
+    }
+}
+
+/// A bar on top, the media below. Handles ← and → when nothing inside takes them.
+private final class MediaRootView: NSView {
+    var onArrow: ((Int) -> Void)?
+
+    init(bar: NSStackView, content: NSView) {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier("ssnap-media-viewer")
+        bar.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        [bar, content].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: topAnchor),
+            bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 123: onArrow?(-1)
+        case 124: onArrow?(1)
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+extension NSButton {
+    private final class ClickHandler: NSObject {
+        let action: () -> Void
+        init(_ action: @escaping () -> Void) { self.action = action }
+        @objc func run() { action() }
+    }
+
+    private static var handlerKey = 0
+
+    /// Runs `action` on click; the button keeps the closure alive.
+    func onClick(_ action: @escaping () -> Void) {
+        let handler = ClickHandler(action)
+        objc_setAssociatedObject(self, &Self.handlerKey, handler, .OBJC_ASSOCIATION_RETAIN)
+        target = handler
+        self.action = #selector(ClickHandler.run)
+    }
+}
+
+// MARK: - Image editor
+
+/// Re-opens a screenshot for editing: from its editable project when there is one, else from the file itself.
+/// Saving replaces the file and keeps the original pixels and annotations in Projects/.
+final class ImageEditorView: NSView, OverlayHost {
+    let overlay: OverlayView
+    private let url: URL
+    private let project: ProjectFile?
+    private let canvasSize: CGSize
+    private let onClose: (Bool) -> Void
+
+    init?(url: URL, onClose: @escaping (Bool) -> Void) {
+        let projectURL = Self.projectURL(for: url)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let project = (try? Data(contentsOf: projectURL)).flatMap { try? decoder.decode(ProjectFile.self, from: $0) }
+            .flatMap { $0.image == url.lastPathComponent ? $0 : nil }
+        let root = url.deletingLastPathComponent()
+
+        let image: CGImage
+        let crop: CGRect?
+        if let project, let source = Self.loadImage(root.appendingPathComponent(project.source)) {
+            image = source.image
+            canvasSize = project.canvasSize
+            crop = project.crop
+            self.project = project
+        } else {
+            guard let file = Self.loadImage(url) else { return nil }
+            image = file.image
+            canvasSize = CGSize(width: CGFloat(image.width) / file.scale, height: CGFloat(image.height) / file.scale)
+            crop = nil
+            self.project = nil
+        }
+        self.url = url
+        self.onClose = onClose
+        overlay = OverlayView(frame: CGRect(origin: .zero, size: canvasSize), image: image, windowRects: [],
+                              host: nil, embedded: true)
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier("ssnap-image-editor")
+        overlay.host = self
+        addSubview(overlay)
+        addSubview(overlay.toolbar)
+        overlay.startEditing(crop ?? CGRect(origin: .zero, size: canvasSize), annotations: project?.annotations ?? [])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func layout() {
+        super.layout()
+        let toolbar = overlay.toolbar
+        let barSize = toolbar.fittingSize
+        toolbar.frame = CGRect(x: ((bounds.width - barSize.width) / 2).rounded(), y: bounds.height - barSize.height - 10,
+                               width: barSize.width, height: barSize.height)
+        let area = CGRect(x: 16, y: 16, width: bounds.width - 32, height: bounds.height - barSize.height - 36)
+        overlay.fit(canvasSize, in: area)
+    }
+
+    static func projectURL(for url: URL) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent("Projects/\(url.deletingPathExtension().lastPathComponent).json")
+    }
+
+    private static func loadImage(_ url: URL) -> (image: CGImage, scale: CGFloat)? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let dpi = props?[kCGImagePropertyDPIWidth] as? CGFloat ?? 72
+        return (image, max(1, dpi / 72))
+    }
+
+    // MARK: OverlayHost
+
+    func finish(_ overlay: OverlayView, save: Bool, copy: Bool) {
+        let state = overlay.state
+        guard let rendered = Exporter.render(base: overlay.screenImage, context: overlay.renderContext, scale: overlay.scale,
+                                             selection: state.selection, annotations: state.annotations) else { return }
+        let settings = AppSettings.shared
+        let downscale = settings.retinaScaling == .downscale && overlay.scale > 1
+        let output = downscale ? Exporter.downscaled(rendered, by: overlay.scale) : rendered
+        let outputScale = downscale ? 1 : overlay.scale
+        let screen = window?.screen?.visibleFrame
+
+        if copy, let png = Exporter.encode(output, as: .png, scale: outputScale) {
+            Exporter.copyToClipboard(png: png, image: output)
+        }
+        if save {
+            do {
+                try write(output, scale: outputScale, state: state)
+            } catch {
+                Toast.show("Save failed: \(error.localizedDescription)", on: screen)
+                return
+            }
+        }
+        if settings.showConfirmation {
+            Toast.show(save && copy ? "Copied & saved" : save ? "Saved" : "Copied to clipboard", on: screen)
+        }
+        onClose(save)
+    }
+
+    func cancel() {
+        onClose(false)
+    }
+
+    private func write(_ image: CGImage, scale: CGFloat, state: EditorState) throws {
+        let settings = AppSettings.shared
+        let format = ImageFormat(fileExtension: url.pathExtension) ?? .png
+        let quality = format.isLossy ? (format == settings.imageReencode.format ? settings.imageReencodeQuality : settings.quality) : nil
+        guard let data = Exporter.encode(image, as: format.utType, scale: scale, quality: quality) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try data.write(to: url, options: .atomic)
+
+        if project != nil || settings.saveProject {
+            let name = url.deletingPathExtension().lastPathComponent
+            let root = url.deletingLastPathComponent()
+            let updated = ProjectFile(createdAt: project?.createdAt ?? Date(), image: url.lastPathComponent,
+                                      source: project?.source ?? "Projects/\(name)-source.png", scale: overlay.scale,
+                                      canvasSize: canvasSize, crop: state.selection, annotations: state.annotations)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent("Projects"), withIntermediateDirectories: true)
+            if project == nil, let png = Exporter.encode(overlay.screenImage, as: .png, scale: overlay.scale) {
+                try png.write(to: root.appendingPathComponent(updated.source))
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(updated).write(to: Self.projectURL(for: url))
+        }
+        NotificationCenter.default.post(name: .libraryChanged, object: nil)
+        Transcoder.shared.enqueueImage(url)
+    }
+}
+
+extension ImageFormat {
+    init?(fileExtension ext: String) {
+        let ext = ext.lowercased()
+        guard let format = Self.allCases.first(where: { $0.fileExtension == ext || $0.rawValue == ext }) else { return nil }
+        self = format
+    }
+}

@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.updateStatusItem()
             LibraryStore.shared.reload()
         }
+        LibraryStore.shared.willOpen = { [weak self] in self?.popover.performClose(nil) }
         LibraryStore.shared.reload()
         Updater.shared.start()
     }

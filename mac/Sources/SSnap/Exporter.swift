@@ -23,7 +23,7 @@ enum Exporter {
     }()
 
     /// Flattens the selection plus annotations at full pixel resolution.
-    static func render(base: CGImage, pixelated: CGImage?, canvas: CGRect, scale: CGFloat,
+    static func render(base: CGImage, context rc: RenderContext, scale: CGFloat,
                        selection: CGRect, annotations: [Annotation]) -> CGImage? {
         let full = CGRect(x: 0, y: 0, width: base.width, height: base.height)
         let px = CGRect(x: selection.minX * scale, y: selection.minY * scale,
@@ -43,7 +43,6 @@ enum Exporter {
 
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        let rc = RenderContext(pixelated: pixelated, canvas: canvas)
         annotations.forEach { $0.draw(rc) }
         NSGraphicsContext.restoreGraphicsState()
 
@@ -136,7 +135,7 @@ enum Exporter {
         return data as Data
     }
 
-    private static func downscaled(_ image: CGImage, by factor: CGFloat) -> CGImage {
+    static func downscaled(_ image: CGImage, by factor: CGFloat) -> CGImage {
         let width = max(1, Int((CGFloat(image.width) / factor).rounded()))
         let height = max(1, Int((CGFloat(image.height) / factor).rounded()))
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -152,7 +151,7 @@ enum Exporter {
         (NSSound(contentsOfFile: path, byReference: true) ?? NSSound(named: "Pop"))?.play()
     }
 
-    private static func copyToClipboard(png: Data, image: CGImage) {
+    static func copyToClipboard(png: Data, image: CGImage) {
         let item = NSPasteboardItem()
         item.setData(png, forType: .png)
         if let tiff = NSBitmapImageRep(cgImage: image).tiffRepresentation {

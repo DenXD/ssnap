@@ -79,24 +79,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        var outputSettings: [String: Any] = [
-            AVVideoCodecKey: codec.avCodec,
-            AVVideoWidthKey: config.width,
-            AVVideoHeightKey: config.height,
-        ]
-        // Without asking for the hardware encoder, AVFoundation checks the settings against the software one,
-        // which rejects a quality target for H.264.
-        if codec.isHardwareAccelerated {
-            outputSettings[AVVideoEncoderSpecificationKey] = [
-                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true,
-            ]
-        }
-        if codec.supportsQuality {
-            outputSettings[AVVideoCompressionPropertiesKey] = [
-                AVVideoQualityKey: options.quality,
-                AVVideoExpectedSourceFrameRateKey: options.frameRate,
-            ]
-        }
+        let outputSettings = codec.outputSettings(width: config.width, height: config.height, quality: options.quality,
+                                                  frameRate: options.frameRate)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
         input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }

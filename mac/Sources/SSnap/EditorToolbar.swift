@@ -9,7 +9,7 @@ final class EditorToolbar: NSView {
     private var undoButton: NSButton!
     private var redoButton: NSButton!
 
-    init(editor: OverlayView) {
+    init(editor: OverlayView, tools: [Tool]) {
         self.editor = editor
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("ssnap-toolbar")
@@ -33,7 +33,7 @@ final class EditorToolbar: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
 
-        for tool in Tool.allCases {
+        for tool in tools {
             let button = ToolButton(symbol: tool.symbol, tip: "\(tool.title) (\(tool.key.uppercased()))", target: self, action: #selector(toolTapped(_:)))
             button.tag = tool.rawValue
             button.identifier = NSUserInterfaceItemIdentifier("ssnap-tool-\(tool)")

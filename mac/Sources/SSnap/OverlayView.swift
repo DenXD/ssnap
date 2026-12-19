@@ -7,13 +7,34 @@ struct EditorState: Equatable {
     var annotations: [Annotation]
 }
 
+/// Owner of an overlay: the capture session over the screen, or an editor window.
+protocol OverlayHost: AnyObject {
+    var recordsVideo: Bool { get }
+    func editingStarted(on overlay: OverlayView)
+    func record(_ rect: CGRect, options: RecordingOptions, on overlay: OverlayView)
+    func finish(_ overlay: OverlayView, save: Bool, copy: Bool)
+    func cancel()
+    /// Annotations or the selected annotation changed.
+    func stateChanged(_ overlay: OverlayView)
+}
+
+extension OverlayHost {
+    var recordsVideo: Bool { false }
+    func editingStarted(on overlay: OverlayView) {}
+    func record(_ rect: CGRect, options: RecordingOptions, on overlay: OverlayView) {}
+    func stateChanged(_ overlay: OverlayView) {}
+}
+
 /// Full-screen view over the frozen screenshot: first picks a region/window,
 /// then becomes the in-place annotation editor for that region.
+/// Embedded in an editor window it edits right away, and the window places the toolbar.
 final class OverlayView: NSView, NSTextFieldDelegate {
     let screenImage: CGImage
     let scale: CGFloat
     private let windowRects: [CGRect]
-    private weak var session: CaptureSession?
+    weak var host: OverlayHost?
+    private let embedded: Bool
+    private let canCrop: Bool
 
     private enum Phase { case selecting, editing, recordSetup }
     private enum Drag {
@@ -38,7 +59,9 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     private var tool = AppSettings.shared.lastTool
     private var color = Palette.colors[min(AppSettings.shared.lastColorIndex, Palette.colors.count - 1)]
     private var lineWidth = CGFloat(AppSettings.shared.lastLineWidth)
-    private var selectedID: UUID?
+    private(set) var selectedID: UUID? {
+        didSet { if oldValue != selectedID { host?.stateChanged(self) } }
+    }
 
     private var hoverRect: CGRect?
     private var drag = Drag.none
@@ -50,23 +73,29 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     private var textField: NSTextField?
     private var textEdit: TextEdit?
 
-    private lazy var toolbar = EditorToolbar(editor: self)
+    private(set) lazy var toolbar = EditorToolbar(editor: self, tools: Tool.allCases.filter { canCrop || $0 != .crop })
     private lazy var setupBar = RecordingSetupBar(editor: self)
     private(set) var recordingOptions = RecordingOptions.defaults
-    private lazy var pixelated: CGImage? = Self.pixelate(screenImage, blockSize: 12 * scale)
+    private lazy var pixelated: CGImage? = Self.pixelate(screenImage, scale: scale)
+    private lazy var blurred: CGImage? = Self.blur(screenImage, scale: scale)
 
-    var pixelatedIfNeeded: CGImage? {
-        state.annotations.contains { $0.kind == .blur } ? pixelated : nil
+    /// Blurred and pixelated copies are made only when an annotation needs them.
+    var renderContext: RenderContext {
+        RenderContext(pixelated: state.annotations.contains { $0.kind == .pixelate } ? pixelated : nil,
+                      blurred: state.annotations.contains { $0.kind == .blur } ? blurred : nil,
+                      canvas: bounds)
     }
 
-    init(frame: CGRect, image: CGImage, windowRects: [CGRect], session: CaptureSession) {
+    init(frame: CGRect, image: CGImage, windowRects: [CGRect], host: OverlayHost?, embedded: Bool = false, canCrop: Bool = true) {
         screenImage = image
         scale = CGFloat(image.width) / frame.width
         self.windowRects = windowRects
-        self.session = session
+        self.host = host
+        self.embedded = embedded
+        self.canCrop = canCrop
         super.init(frame: frame)
         identifier = NSUserInterfaceItemIdentifier("ssnap-overlay")
-        addSubview(toolbar)
+        if !embedded { addSubview(toolbar) }
         toolbar.isHidden = true
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeAlways, .inVisibleRect], owner: self))
     }
@@ -90,21 +119,35 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
     }
 
-    func startEditing(_ rect: CGRect) {
+    func startEditing(_ rect: CGRect, annotations: [Annotation] = []) {
         phase = .editing
         hoverRect = nil
         state.selection = rect.intersection(bounds)
+        state.annotations = annotations
         toolbar.isHidden = false
         refreshToolbar()
         layoutToolbar()
         window?.invalidateCursorRects(for: self)
         window?.makeFirstResponder(self)
-        session?.editingStarted(on: self)
+        host?.editingStarted(on: self)
         needsDisplay = true
     }
 
+    /// Embedded: shows the whole canvas scaled down to fit `area` of the superview, never enlarged.
+    func fit(_ canvasSize: CGSize, in area: CGRect) {
+        frame = Self.fittedRect(canvasSize, in: area)
+        bounds = CGRect(origin: .zero, size: canvasSize)
+    }
+
+    static func fittedRect(_ canvasSize: CGSize, in area: CGRect) -> CGRect {
+        let fit = min(1, area.width / canvasSize.width, area.height / canvasSize.height)
+        let size = CGSize(width: (canvasSize.width * fit).rounded(), height: (canvasSize.height * fit).rounded())
+        return CGRect(x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded(),
+                      width: size.width, height: size.height)
+    }
+
     func choose(_ rect: CGRect) {
-        if session?.recordsVideo == true {
+        if host?.recordsVideo == true {
             startRecordSetup(rect)
         } else {
             startEditing(rect)
@@ -121,7 +164,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         refreshSetupBar()
         window?.invalidateCursorRects(for: self)
         window?.makeFirstResponder(self)
-        session?.editingStarted(on: self)
+        host?.editingStarted(on: self)
         needsDisplay = true
     }
 
@@ -132,7 +175,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     }
 
     func startRecording() {
-        session?.record(state.selection, options: recordingOptions, on: self)
+        host?.record(state.selection, options: recordingOptions, on: self)
     }
 
     private func refreshSetupBar() {
@@ -187,7 +230,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     func finish(save: Bool, copy: Bool) {
         finishTextEditing(commit: true)
         selectedID = nil
-        session?.finish(self, save: save, copy: copy)
+        host?.finish(self, save: save, copy: copy)
     }
 
     func finishWithDoneAction() {
@@ -196,7 +239,19 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     }
 
     func cancel() {
-        session?.cancel()
+        host?.cancel()
+    }
+
+    func select(_ id: UUID?) {
+        finishTextEditing(commit: true)
+        let found = annotation(id)
+        if found != nil, tool != .select { setTool(.select) }
+        selectedID = found?.id
+        needsDisplay = true
+    }
+
+    func endTextEditing() {
+        finishTextEditing(commit: true)
     }
 
     private func applyToSelected(_ change: (inout Annotation) -> Void) {
@@ -221,6 +276,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
     private func historyChanged() {
         if selectedAnnotation == nil { selectedID = nil }
+        host?.stateChanged(self)
         refreshToolbar()
         layoutToolbar()
         needsDisplay = true
@@ -230,6 +286,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         if let snapshot, snapshot != state {
             undoStack.append(snapshot)
             redoStack.removeAll()
+            host?.stateChanged(self)
         }
         snapshot = nil
         refreshToolbar()
@@ -240,7 +297,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     }
 
     private func layoutToolbar() {
-        guard phase != .selecting else { return }
+        guard phase != .selecting, !embedded else { return }
         let bar: NSView = phase == .editing ? toolbar : setupBar
         let size = bar.fittingSize
         let sel = state.selection
@@ -367,6 +424,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             if before != state {
                 undoStack.append(before)
                 redoStack.removeAll()
+                host?.stateChanged(self)
             }
         }
         refreshToolbar()
@@ -397,7 +455,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
 
         snapshot = state
-        if let handle = selectionHandles(state.selection).firstIndex(where: { $0.distance(to: p) <= 8 }) {
+        if canCrop, let handle = selectionHandles(state.selection).firstIndex(where: { $0.distance(to: p) <= 8 }) {
             drag = .resizeSelection(handle: handle)
             dragOrigin = state.selection
             return
@@ -436,7 +494,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             state.annotations.append(step)
             commitSnapshot()
             beginTextEditing(id: step.id, anchor: p, isStep: true)
-        case .rect, .ellipse, .arrow, .line, .pen, .highlighter, .blur:
+        case .rect, .ellipse, .arrow, .line, .pen, .highlighter, .blur, .pixelate:
             guard let kind = tool.annotationKind else { break }
             let points = kind == .pen || kind == .highlighter ? [p] : [p, p]
             let a = Annotation(kind: kind, points: points, color: color, lineWidth: lineWidth)
@@ -595,14 +653,14 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         if phase == .editing {
             ctx.saveGState()
             ctx.clip(to: state.selection)
-            let rc = RenderContext(pixelated: pixelatedIfNeeded, canvas: bounds)
+            let rc = renderContext
             for a in state.annotations where !(a.kind == .text && a.id == textEdit?.id) {
                 a.draw(rc)
             }
             ctx.restoreGState()
         }
 
-        if let focus {
+        if let focus, !embedded {
             let border = NSBezierPath(rect: focus.insetBy(dx: -0.5, dy: -0.5))
             border.lineWidth = phase == .editing ? 1 : 2
             NSColor.controlAccentColor.setStroke()
@@ -614,7 +672,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             selectionHandles(state.selection).forEach { drawHandle(at: $0, square: true) }
         }
         if phase == .editing {
-            selectionHandles(state.selection).forEach { drawHandle(at: $0, square: true) }
+            if canCrop { selectionHandles(state.selection).forEach { drawHandle(at: $0, square: true) } }
             if let a = selectedAnnotation {
                 let outline = NSBezierPath(rect: a.bounds.insetBy(dx: -4, dy: -4))
                 outline.lineWidth = 1
@@ -634,7 +692,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
 
         if phase == .selecting, !didDrag {
-            let action = session?.recordsVideo == true ? "Drag to select an area to record" : "Drag to select an area"
+            let action = host?.recordsVideo == true ? "Drag to select an area to record" : "Drag to select an area"
             drawHint("\(action)  ·  Click a window  ·  Click empty space for full screen  ·  Esc to cancel")
         }
     }
@@ -678,13 +736,36 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         label.draw(at: CGPoint(x: box.minX + 6, y: box.minY + 3))
     }
 
-    private static func pixelate(_ image: CGImage, blockSize: CGFloat) -> CGImage? {
-        let input = CIImage(cgImage: image)
+    private static func pixelate(_ image: CGImage, scale: CGFloat) -> CGImage? {
+        render(Redaction.pixelate(CIImage(cgImage: image), scale: scale), like: image)
+    }
+
+    private static func blur(_ image: CGImage, scale: CGFloat) -> CGImage? {
+        render(Redaction.blur(CIImage(cgImage: image), scale: scale), like: image)
+    }
+
+    /// In the source's color space, so redacted areas keep the colors around them.
+    private static func render(_ output: CIImage, like image: CGImage) -> CGImage? {
+        let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        return CIContext().createCGImage(output, from: output.extent, format: .RGBA8, colorSpace: space)
+    }
+}
+
+/// The filters behind the blur and pixelate tools, shared by screenshots and video frames
+/// so both look the same. `scale` is pixels per point.
+enum Redaction {
+    static func pixelate(_ image: CIImage, scale: CGFloat) -> CIImage {
         let filter = CIFilter.pixellate()
-        filter.inputImage = input.clampedToExtent()
-        filter.scale = Float(blockSize)
+        filter.inputImage = image.clampedToExtent()
+        filter.scale = Float(12 * scale)
         filter.center = .zero
-        guard let output = filter.outputImage?.cropped(to: input.extent) else { return nil }
-        return CIContext().createCGImage(output, from: input.extent)
+        return filter.outputImage?.cropped(to: image.extent) ?? image
+    }
+
+    static func blur(_ image: CIImage, scale: CGFloat) -> CIImage {
+        let filter = CIFilter.gaussianBlur()
+        filter.inputImage = image.clampedToExtent()
+        filter.radius = Float(14 * scale)
+        return filter.outputImage?.cropped(to: image.extent) ?? image
     }
 }

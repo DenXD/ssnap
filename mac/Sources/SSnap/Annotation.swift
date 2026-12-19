@@ -1,7 +1,8 @@
 import AppKit
 
 enum Tool: Int, CaseIterable {
-    case select, rect, ellipse, arrow, line, pen, highlighter, text, step, blur, crop, eraser
+    // Raw values are stored in settings (last tool), so new tools get new numbers.
+    case select = 0, rect, ellipse, arrow, line, pen, highlighter, text, step, blur, pixelate = 12, crop = 10, eraser = 11
 
     var symbol: String {
         switch self {
@@ -14,7 +15,8 @@ enum Tool: Int, CaseIterable {
         case .highlighter: "highlighter"
         case .text: "textformat"
         case .step: "1.circle"
-        case .blur: "square.grid.3x3"
+        case .blur: "drop.halffull"
+        case .pixelate: "square.grid.3x3"
         case .crop: "crop"
         case .eraser: "eraser"
         }
@@ -32,6 +34,7 @@ enum Tool: Int, CaseIterable {
         case .text: "Text"
         case .step: "Numbered step"
         case .blur: "Blur"
+        case .pixelate: "Pixelate"
         case .crop: "Crop"
         case .eraser: "Eraser"
         }
@@ -49,6 +52,7 @@ enum Tool: Int, CaseIterable {
         case .text: "t"
         case .step: "n"
         case .blur: "b"
+        case .pixelate: "x"
         case .crop: "c"
         case .eraser: "e"
         }
@@ -63,6 +67,7 @@ enum Tool: Int, CaseIterable {
         case .pen: .pen
         case .highlighter: .highlighter
         case .blur: .blur
+        case .pixelate: .pixelate
         default: nil
         }
     }
@@ -90,16 +95,21 @@ enum Palette {
     static let widths: [(title: String, value: CGFloat)] = [("Thin", 2), ("Medium", 4), ("Thick", 8)]
 }
 
-/// What the pixelated (blur) annotations sample from: a pre-pixelated copy of the
-/// whole screen image, drawn into `canvas` and clipped to each blur rect.
+/// What the redaction annotations sample from: blurred and pixelated copies of the
+/// whole image, drawn into `canvas` and clipped to each annotation's rect.
 struct RenderContext {
     var pixelated: CGImage?
+    var blurred: CGImage?
     var canvas: CGRect
 }
 
 /// Geometry is stored in the screen overlay's point space (origin bottom-left).
 struct Annotation: Codable, Identifiable, Equatable {
-    enum Kind: String, Codable { case rect, ellipse, arrow, line, pen, highlighter, text, step, blur }
+    enum Kind: String, Codable {
+        case rect, ellipse, arrow, line, pen, highlighter, text, step, blur, pixelate
+
+        var isRedaction: Bool { self == .blur || self == .pixelate }
+    }
 
     var id = UUID()
     var kind: Kind
@@ -142,7 +152,7 @@ struct Annotation: Codable, Identifiable, Equatable {
     var bounds: CGRect {
         guard let p = points.first else { return .zero }
         switch kind {
-        case .rect, .ellipse, .blur:
+        case .rect, .ellipse, .blur, .pixelate:
             return rect
         case .line, .arrow, .pen, .highlighter:
             let xs = points.map(\.x), ys = points.map(\.y)
@@ -162,7 +172,7 @@ struct Annotation: Codable, Identifiable, Equatable {
 
     var isDegenerate: Bool {
         switch kind {
-        case .rect, .ellipse, .blur: rect.width < 3 || rect.height < 3
+        case .rect, .ellipse, .blur, .pixelate: rect.width < 3 || rect.height < 3
         case .line, .arrow: points[0].distance(to: points[1]) < 3
         case .pen, .highlighter: points.count < 2
         case .text: text.isEmpty
@@ -186,7 +196,7 @@ struct Annotation: Codable, Identifiable, Equatable {
     // Box kinds: corners bl, br, tr, tl (opposite corner = (i + 2) % 4). Lines: endpoints.
     var handles: [CGPoint] {
         switch kind {
-        case .rect, .ellipse, .blur:
+        case .rect, .ellipse, .blur, .pixelate:
             let r = rect
             return [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
                     CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
@@ -199,7 +209,7 @@ struct Annotation: Codable, Identifiable, Equatable {
 
     mutating func moveHandle(_ index: Int, to p: CGPoint) {
         switch kind {
-        case .rect, .ellipse, .blur: points = [handles[(index + 2) % 4], p]
+        case .rect, .ellipse, .blur, .pixelate: points = [handles[(index + 2) % 4], p]
         case .line, .arrow: points[index] = p
         default: break
         }
@@ -232,8 +242,8 @@ struct Annotation: Codable, Identifiable, Equatable {
             textString.draw(at: bounds.origin)
         case .step:
             drawStep(c)
-        case .blur:
-            guard let image = rc.pixelated, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        case .blur, .pixelate:
+            guard let image = kind == .blur ? rc.blurred : rc.pixelated, let ctx = NSGraphicsContext.current?.cgContext else { return }
             ctx.saveGState()
             ctx.clip(to: rect)
             ctx.draw(image, in: rc.canvas)

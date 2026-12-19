@@ -57,6 +57,20 @@ enum VideoCodec: String, CaseIterable, Identifiable {
 
     var isHardwareAccelerated: Bool { Self.hardwareCodecs.contains(codecType) }
 
+    /// AVAssetWriterInput settings for this codec.
+    func outputSettings(width: Int, height: Int, quality: Double, frameRate: Int) -> [String: Any] {
+        var settings: [String: Any] = [AVVideoCodecKey: avCodec, AVVideoWidthKey: width, AVVideoHeightKey: height]
+        // Without asking for the hardware encoder, AVFoundation checks the settings against the software one,
+        // which rejects a quality target for H.264.
+        if isHardwareAccelerated {
+            settings[AVVideoEncoderSpecificationKey] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true]
+        }
+        if supportsQuality {
+            settings[AVVideoCompressionPropertiesKey] = [AVVideoQualityKey: quality, AVVideoExpectedSourceFrameRateKey: frameRate]
+        }
+        return settings
+    }
+
     private static let hardwareCodecs: Set<CMVideoCodecType> = {
         var list: CFArray?
         guard VTCopyVideoEncoderList(nil, &list) == noErr, let encoders = list as? [[String: Any]] else { return [] }

@@ -2,7 +2,7 @@ import AppKit
 
 /// One capture: freezes every screen, shows an overlay per screen, and lets the user
 /// select and annotate in place on one of them.
-final class CaptureSession {
+final class CaptureSession: OverlayHost {
     private(set) static var current: CaptureSession?
 
     private var windows: [OverlayWindow] = []
@@ -70,7 +70,7 @@ final class CaptureSession {
     func finish(_ overlay: OverlayView, save: Bool, copy: Bool) {
         let state = overlay.state
         let screen = (overlay.window as? OverlayWindow)?.targetScreen
-        let image = Exporter.render(base: overlay.screenImage, pixelated: overlay.pixelatedIfNeeded, canvas: overlay.bounds,
+        let image = Exporter.render(base: overlay.screenImage, context: overlay.renderContext,
                                     scale: overlay.scale, selection: state.selection, annotations: state.annotations)
         close()
         guard let image else { return }
@@ -96,7 +96,7 @@ final class OverlayWindow: NSPanel {
             .map { $0.offsetBy(dx: -frame.minX, dy: -frame.minY).intersection(bounds) }
             .filter { !$0.isEmpty }
         targetScreen = shot.screen
-        overlay = OverlayView(frame: bounds, image: shot.image, windowRects: localRects, session: session)
+        overlay = OverlayView(frame: bounds, image: shot.image, windowRects: localRects, host: session)
 
         // Non-activating so the previously active app keeps focus and ⌘V works right after.
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
