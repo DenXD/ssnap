@@ -33,6 +33,7 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var videoInfo: [String: VideoInfo] = [:]
     @Published var search = ""
     @Published var hovered: URL?
+    @Published var hoveredAction: String?
     @Published private(set) var copied: URL?
 
     private var cancellables = Set<AnyCancellable>()
@@ -184,18 +185,18 @@ struct LibraryView: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 4) {
-            ActionTile(title: "Capture", symbol: "camera.viewfinder", colors: [.blue, .cyan],
+        HStack(spacing: 6) {
+            ActionTile(title: "Capture", symbol: "rectangle.dashed", store: store,
                        help: help("Capture an area or window", settings.captureAreaShortcut), id: "ssnap-library-capture") { perform(.captureArea) }
-            ActionTile(title: "Full Screen", symbol: "macwindow", colors: [.indigo, .purple],
+            ActionTile(title: "Full Screen", symbol: "display", store: store,
                        help: help("Capture the full screen", settings.captureScreenShortcut), id: "ssnap-library-capture-screen") { perform(.captureScreen) }
-            ActionTile(title: "Record", symbol: "record.circle", colors: [.red, .pink],
+            ActionTile(title: "Record", symbol: "rectangle.dashed.badge.record", store: store,
                        help: help("Record an area or window", settings.recordAreaShortcut), id: "ssnap-library-record") { perform(.recordArea) }
-            ActionTile(title: "Record Screen", symbol: "display", colors: [.orange, .red],
+            ActionTile(title: "Record Screen", symbol: "menubar.dock.rectangle.badge.record", store: store,
                        help: help("Record the full screen", settings.recordScreenShortcut), id: "ssnap-library-record-screen") { perform(.recordScreen) }
         }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
     }
 
     private func help(_ text: String, _ shortcut: Shortcut?) -> String {
@@ -268,33 +269,34 @@ private struct HeaderButton: View {
 private struct ActionTile: View {
     let title: String
     let symbol: String
-    let colors: [Color]
+    @ObservedObject var store: LibraryStore
     let help: String
     let id: String
     let action: () -> Void
 
     var body: some View {
+        let hovered = store.hoveredAction == id
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 5) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 42)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .shadow(color: colors[0].opacity(0.35), radius: 4, y: 2)
-                    )
+                    .font(.system(size: 15, weight: .regular))
+                    .symbolRenderingMode(.hierarchical)
+                    .frame(height: 18)
                 Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
             }
+            .foregroundStyle(hovered ? Color.primary : Color.secondary)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(hovered ? 0.1 : 0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { store.hoveredAction = id } else if store.hoveredAction == id { store.hoveredAction = nil }
+        }
         .help(help)
         .accessibilityIdentifier(id)
     }
