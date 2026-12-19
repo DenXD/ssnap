@@ -43,6 +43,7 @@ final class LoginItemModel: ObservableObject {
 struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @StateObject private var loginItem = LoginItemModel()
+    @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         Form {
@@ -178,6 +179,15 @@ struct SettingsView: View {
                 Toggle("Include mouse pointer", isOn: $settings.showsCursor)
             }
 
+            Section {
+                Toggle("Check for updates automatically", isOn: $settings.checkForUpdates)
+                LabeledContent("Version \(Updater.currentVersion)") { UpdateStatus(updater: updater) }
+            } header: {
+                Text("Updates")
+            } footer: {
+                Text("SSnap checks GitHub once a day. Updates are installed only after you click Install, and only if they are signed with the same certificate as this copy.")
+            }
+
             Section("General") {
                 Toggle("Launch at login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
                 if let error = loginItem.error {
@@ -219,5 +229,54 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url {
             settings.saveDirectory = url
         }
+    }
+}
+
+private struct UpdateStatus: View {
+    @ObservedObject var updater: Updater
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch updater.state {
+            case .idle:
+                checkButton
+            case .checking, .downloading, .installing:
+                ProgressView().controlSize(.small)
+                Text(progressTitle).foregroundStyle(.secondary)
+            case .upToDate:
+                Text("Up to date").foregroundStyle(.secondary)
+                checkButton
+            case .available:
+                if let release = updater.release {
+                    Link("Version \(release.version) is available", destination: release.page)
+                }
+                installButton
+            case .failed(let message):
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                if updater.release != nil { installButton } else { checkButton }
+            }
+        }
+    }
+
+    private var progressTitle: String {
+        switch updater.state {
+        case .downloading: "Downloading…"
+        case .installing: "Installing…"
+        default: "Checking…"
+        }
+    }
+
+    private var checkButton: some View {
+        Button("Check Now") { updater.check(userInitiated: true) }
+            .accessibilityIdentifier("ssnap-settings-check-updates")
+    }
+
+    private var installButton: some View {
+        Button("Install and Relaunch") { updater.install() }
+            .accessibilityIdentifier("ssnap-settings-install-update")
     }
 }

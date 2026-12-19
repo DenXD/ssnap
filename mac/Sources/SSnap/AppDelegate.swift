@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             LibraryStore.shared.reload()
         }
         LibraryStore.shared.reload()
+        Updater.shared.start()
     }
 
     // Left click: recent captures. Right click: the classic menu. While recording, any click stops it.
@@ -135,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Open Captures Folder", action: #selector(openFolder), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
+        menu.addItem(NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: ""))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit SSnap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) {
@@ -175,6 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func recordArea() { CaptureSession.start(fullScreen: false, video: true) }
     @objc private func recordScreen() { CaptureSession.start(fullScreen: true, video: true) }
     @objc private func openSettings() { SettingsWindowController.shared.show() }
+    @objc private func checkForUpdates() {
+        Updater.shared.check(userInitiated: true)
+        SettingsWindowController.shared.show()
+    }
     @objc private func openFolder() {
         let url = AppSettings.shared.saveDirectory
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

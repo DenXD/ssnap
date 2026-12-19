@@ -225,6 +225,7 @@ final class AppSettings: ObservableObject {
     @Published var playSound: Bool { didSet { defaults.set(playSound, forKey: "playSound") } }
     @Published var showConfirmation: Bool { didSet { defaults.set(showConfirmation, forKey: "showConfirmation") } }
     @Published var showsCursor: Bool { didSet { defaults.set(showsCursor, forKey: "showsCursor") } }
+    @Published var checkForUpdates: Bool { didSet { defaults.set(checkForUpdates, forKey: "checkForUpdates") } }
     @Published var videoCodec: VideoCodec { didSet { defaults.set(videoCodec.rawValue, forKey: "videoCodec") } }
     @Published var videoQuality: Double { didSet { defaults.set(videoQuality, forKey: "videoQuality") } }
     @Published var videoFrameRate: Int { didSet { defaults.set(videoFrameRate, forKey: "videoFrameRate") } }
@@ -255,7 +256,7 @@ final class AppSettings: ObservableObject {
             "fileNamePrefix": "SSnap", "imageFormat": ImageFormat.png.rawValue, "quality": 0.9,
             "retinaScaling": RetinaScaling.original.rawValue, "saveProject": true,
             "doneAction": DoneAction.saveAndCopy.rawValue, "playSound": true, "showConfirmation": true,
-            "showsCursor": false, "videoCodec": VideoCodec.hevc.rawValue, "videoQuality": 0.65, "videoFrameRate": 30,
+            "showsCursor": false, "checkForUpdates": true, "videoCodec": VideoCodec.hevc.rawValue, "videoQuality": 0.65, "videoFrameRate": 30,
             "videoResolution": VideoResolution.standard.rawValue, "videoReencode": VideoReencode.off.rawValue,
             "videoReencodeQuality": 0.65, "videoReencodeSpeed": EncodeSpeed.balanced.rawValue,
             "imageReencode": ImageReencode.off.rawValue, "imageReencodeQuality": 0.8,
@@ -271,6 +272,7 @@ final class AppSettings: ObservableObject {
         playSound = defaults.bool(forKey: "playSound")
         showConfirmation = defaults.bool(forKey: "showConfirmation")
         showsCursor = defaults.bool(forKey: "showsCursor")
+        checkForUpdates = defaults.bool(forKey: "checkForUpdates")
         videoCodec = VideoCodec(rawValue: defaults.string(forKey: "videoCodec") ?? "") ?? .hevc
         videoQuality = defaults.double(forKey: "videoQuality")
         videoFrameRate = defaults.integer(forKey: "videoFrameRate")
@@ -301,6 +303,7 @@ final class AppSettings: ObservableObject {
         playSound = true
         showConfirmation = true
         showsCursor = false
+        checkForUpdates = true
         videoCodec = .hevc
         videoQuality = 0.65
         videoFrameRate = 30

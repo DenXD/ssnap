@@ -146,11 +146,15 @@ final class LibraryStore: ObservableObject {
 struct LibraryView: View {
     @ObservedObject private var store = LibraryStore.shared
     @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var updater = Updater.shared
     let perform: (LibraryAction) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let release = updater.release {
+                UpdateBanner(release: release, updater: updater)
+            }
             actions
             Divider()
             list
@@ -245,6 +249,36 @@ struct LibraryView: View {
 
 enum LibraryAction {
     case captureArea, captureScreen, recordArea, recordScreen, openFolder, settings
+}
+
+private struct UpdateBanner: View {
+    let release: Updater.Release
+    @ObservedObject var updater: Updater
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("SSnap \(release.version) is available").font(.callout.weight(.medium))
+                if case .failed(let message) = updater.state {
+                    Text(message).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            if updater.isBusy {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Install") { updater.install() }
+                    .controlSize(.small)
+                    .accessibilityIdentifier("ssnap-library-install-update")
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.1)))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+        .accessibilityIdentifier("ssnap-library-update-banner")
+    }
 }
 
 private struct HeaderButton: View {
