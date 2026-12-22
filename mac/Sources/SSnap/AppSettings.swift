@@ -263,6 +263,13 @@ final class AppSettings: ObservableObject {
     @Published var videoReencodeSpeed: EncodeSpeed { didSet { defaults.set(videoReencodeSpeed.rawValue, forKey: "videoReencodeSpeed") } }
     @Published var imageReencode: ImageReencode { didSet { defaults.set(imageReencode.rawValue, forKey: "imageReencode") } }
     @Published var imageReencodeQuality: Double { didSet { defaults.set(imageReencodeQuality, forKey: "imageReencodeQuality") } }
+    @Published var showRecordingBar: Bool { didSet { defaults.set(showRecordingBar, forKey: "showRecordingBar") } }
+    @Published var gifSize: GIFSize { didSet { defaults.set(gifSize.rawValue, forKey: "gifSize") } }
+    @Published var gifFrameRate: Int { didSet { defaults.set(gifFrameRate, forKey: "gifFrameRate") } }
+    @Published var theme: AppTheme { didSet { defaults.set(theme.rawValue, forKey: "theme") } }
+    @Published var accent: AccentTheme { didSet { defaults.set(accent.rawValue, forKey: "accent") } }
+    @Published var hoverPreview: Bool { didSet { defaults.set(hoverPreview, forKey: "hoverPreview") } }
+    @Published var hoverPreviewDelay: PreviewDelay { didSet { defaults.set(hoverPreviewDelay.rawValue, forKey: "hoverPreviewDelay") } }
     @Published var captureAreaShortcut: Shortcut? { didSet { store(captureAreaShortcut, "captureAreaShortcut") } }
     @Published var captureScreenShortcut: Shortcut? { didSet { store(captureScreenShortcut, "captureScreenShortcut") } }
     @Published var recordAreaShortcut: Shortcut? { didSet { store(recordAreaShortcut, "recordAreaShortcut") } }
@@ -288,6 +295,9 @@ final class AppSettings: ObservableObject {
             "videoResolution": VideoResolution.standard.rawValue, "videoReencode": VideoReencode.off.rawValue,
             "videoReencodeQuality": 0.65, "videoReencodeSpeed": EncodeSpeed.balanced.rawValue,
             "imageReencode": ImageReencode.off.rawValue, "imageReencodeQuality": 0.8,
+            "theme": AppTheme.system.rawValue, "accent": AccentTheme.system.rawValue,
+            "showRecordingBar": true, "gifSize": GIFSize.medium.rawValue, "gifFrameRate": 15,
+            "hoverPreview": true, "hoverPreviewDelay": PreviewDelay.medium.rawValue,
             "lastTool": Tool.arrow.rawValue, "lastColorIndex": 0, "lastLineWidth": 4,
         ])
         saveDirectory = defaults.string(forKey: "saveDirectory").map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Self.defaultDirectory
@@ -311,6 +321,13 @@ final class AppSettings: ObservableObject {
         videoReencodeSpeed = EncodeSpeed(rawValue: defaults.string(forKey: "videoReencodeSpeed") ?? "") ?? .balanced
         imageReencode = ImageReencode(rawValue: defaults.string(forKey: "imageReencode") ?? "") ?? .off
         imageReencodeQuality = defaults.double(forKey: "imageReencodeQuality")
+        showRecordingBar = defaults.bool(forKey: "showRecordingBar")
+        gifSize = GIFSize(rawValue: defaults.string(forKey: "gifSize") ?? "") ?? .medium
+        gifFrameRate = defaults.integer(forKey: "gifFrameRate")
+        theme = AppTheme(rawValue: defaults.string(forKey: "theme") ?? "") ?? .system
+        accent = AccentTheme(rawValue: defaults.string(forKey: "accent") ?? "") ?? .system
+        hoverPreview = defaults.bool(forKey: "hoverPreview")
+        hoverPreviewDelay = PreviewDelay(rawValue: defaults.string(forKey: "hoverPreviewDelay") ?? "") ?? .medium
         captureAreaShortcut = defaults.object(forKey: "captureAreaShortcut") == nil
             ? .defaultCaptureArea : Self.loadShortcut("captureAreaShortcut")
         captureScreenShortcut = Self.loadShortcut("captureScreenShortcut")
@@ -343,6 +360,13 @@ final class AppSettings: ObservableObject {
         videoReencodeSpeed = .balanced
         imageReencode = .off
         imageReencodeQuality = 0.8
+        showRecordingBar = true
+        gifSize = .medium
+        gifFrameRate = 15
+        theme = .system
+        accent = .system
+        hoverPreview = true
+        hoverPreviewDelay = .medium
         captureAreaShortcut = .defaultCaptureArea
         captureScreenShortcut = nil
         recordAreaShortcut = nil

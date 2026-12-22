@@ -73,7 +73,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     private var textField: NSTextField?
     private var textEdit: TextEdit?
 
-    private(set) lazy var toolbar = EditorToolbar(editor: self, tools: Tool.allCases.filter { canCrop || $0 != .crop })
+    private(set) lazy var toolbar = EditorToolbar(editor: self, tools: Tool.allCases.filter { canCrop || $0 != .crop }, copiesText: embedded)
     private lazy var setupBar = RecordingSetupBar(editor: self)
     private(set) var recordingOptions = RecordingOptions.defaults
     private lazy var pixelated: CGImage? = Self.pixelate(screenImage, scale: scale)
@@ -235,6 +235,13 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         finishTextEditing(commit: true)
         selectedID = nil
         host?.finish(self, save: save, copy: copy)
+    }
+
+    /// Copies the text inside the current crop; annotations don't count.
+    func copyText() {
+        let crop = CGRect(x: state.selection.minX * scale, y: CGFloat(screenImage.height) - state.selection.maxY * scale,
+                          width: state.selection.width * scale, height: state.selection.height * scale).integral
+        TextRecognizer.copyText(from: screenImage.cropping(to: crop) ?? screenImage, on: window?.screen?.visibleFrame)
     }
 
     func finishWithDoneAction() {
@@ -610,6 +617,9 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             case "s": finish(save: true, copy: false); return true
             default: break
             }
+        } else if modifiers == [.command, .shift], key == "c", embedded {
+            copyText()
+            return true
         } else if modifiers == [.command, .shift], key == "z" {
             redo()
             return true
@@ -667,7 +677,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         if let focus, !embedded {
             let border = NSBezierPath(rect: focus.insetBy(dx: -0.5, dy: -0.5))
             border.lineWidth = phase == .editing ? 1 : 2
-            NSColor.controlAccentColor.setStroke()
+            NSColor.ssnapAccent.setStroke()
             border.stroke()
             drawSizeLabel(for: focus)
         }
@@ -720,7 +730,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         NSColor.white.setFill()
         path.fill()
         path.lineWidth = 1
-        NSColor.controlAccentColor.setStroke()
+        NSColor.ssnapAccent.setStroke()
         path.stroke()
     }
 

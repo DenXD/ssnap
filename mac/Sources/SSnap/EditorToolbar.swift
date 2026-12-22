@@ -9,7 +9,7 @@ final class EditorToolbar: NSView {
     private var undoButton: NSButton!
     private var redoButton: NSButton!
 
-    init(editor: OverlayView, tools: [Tool]) {
+    init(editor: OverlayView, tools: [Tool], copiesText: Bool) {
         self.editor = editor
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("ssnap-toolbar")
@@ -69,14 +69,18 @@ final class EditorToolbar: NSView {
         save.identifier = NSUserInterfaceItemIdentifier("ssnap-save")
         let copy = ToolButton(symbol: "doc.on.doc", tip: "Copy (⌘C)", target: self, action: #selector(copyTapped))
         copy.identifier = NSUserInterfaceItemIdentifier("ssnap-copy")
+        let text = ToolButton(symbol: "text.viewfinder", tip: "Copy Text (⇧⌘C)", target: self, action: #selector(textTapped))
+        text.identifier = NSUserInterfaceItemIdentifier("ssnap-copy-text")
         let close = ToolButton(symbol: "xmark", tip: "Cancel (Esc)", target: self, action: #selector(closeTapped))
         close.identifier = NSUserInterfaceItemIdentifier("ssnap-cancel")
-        [undoButton!, redoButton!, save, copy, close].forEach { stack.addArrangedSubview($0) }
+        [undoButton!, redoButton!, save, copy].forEach { stack.addArrangedSubview($0) }
+        if copiesText { stack.addArrangedSubview(text) }
+        [close].forEach { stack.addArrangedSubview($0) }
 
         let done = NSButton(title: "Done", target: self, action: #selector(doneTapped))
         done.identifier = NSUserInterfaceItemIdentifier("ssnap-done")
         done.bezelStyle = .push
-        done.bezelColor = .controlAccentColor
+        done.bezelColor = .ssnapAccent
         done.refusesFirstResponder = true
         done.toolTip = "Done (Return)"
         stack.setCustomSpacing(8, after: close)
@@ -120,6 +124,7 @@ final class EditorToolbar: NSView {
     @objc private func redoTapped() { editor?.redo() }
     @objc private func saveTapped() { editor?.finish(save: true, copy: false) }
     @objc private func copyTapped() { editor?.finish(save: false, copy: true) }
+    @objc private func textTapped() { editor?.copyText() }
     @objc private func closeTapped() { editor?.cancel() }
     @objc private func doneTapped() { editor?.finishWithDoneAction() }
 }
@@ -151,7 +156,7 @@ final class ToolButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         if isActive {
-            NSColor.controlAccentColor.setFill()
+            NSColor.ssnapAccent.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         }
         super.draw(dirtyRect)

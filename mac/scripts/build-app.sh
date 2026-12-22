@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds build/SSnap.app. Usage: scripts/build-app.sh [release|debug]
-# Signs with SSNAP_SIGN_IDENTITY, else "SSnap Dev" (scripts/create-dev-cert.sh), else ad-hoc.
+# Signs with SSNAP_SIGN_IDENTITY, else "onoff.top" (scripts/signing-cert.sh), else ad-hoc.
 # Ad-hoc signatures change on every build, which makes macOS forget the Screen Recording permission.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,8 +17,8 @@ cp "$BIN_DIR/SSnap" "$APP/Contents/MacOS/SSnap"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
 IDENTITY="${SSNAP_SIGN_IDENTITY:-}"
-if [[ -z "$IDENTITY" ]] && security find-certificate -c "SSnap Dev" >/dev/null 2>&1; then
-    IDENTITY="SSnap Dev"
+if [[ -z "$IDENTITY" ]] && security find-certificate -c "onoff.top" >/dev/null 2>&1; then
+    IDENTITY="onoff.top"
 fi
 codesign --force --sign "${IDENTITY:--}" --identifier dev.ssnap.mac "$APP"
 echo "Built $(pwd)/$APP"

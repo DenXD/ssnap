@@ -37,6 +37,7 @@ final class CapturePreview {
         let view = PreviewView(image: thumbnail, url: url,
                                onEdit: { [weak self] in self?.edit() },
                                onCopy: { [weak self] in self?.copy() },
+                               onText: { [weak self] in self?.copyText() },
                                onClose: { [weak self] in self?.dismiss(editing: false) },
                                onHover: { [weak self] inside in inside ? self?.timer?.invalidate() : self?.startTimer() })
         let host = FirstMouseHostingView(rootView: view)
@@ -65,6 +66,11 @@ final class CapturePreview {
         startTimer()
     }
 
+    private func copyText() {
+        TextRecognizer.copyText(from: url, on: panel.screen?.visibleFrame)
+        startTimer()
+    }
+
     /// When the capture isn't being edited, it can now be re-encoded in the background.
     private func dismiss(editing: Bool) {
         guard !isFinished else { return }
@@ -89,6 +95,7 @@ private struct PreviewView: View {
     let url: URL
     let onEdit: () -> Void
     let onCopy: () -> Void
+    let onText: () -> Void
     let onClose: () -> Void
     let onHover: (Bool) -> Void
 
@@ -120,6 +127,8 @@ private struct PreviewView: View {
                 HStack(spacing: 6) {
                     PreviewButton(title: "Edit", symbol: "pencil.tip", id: "ssnap-preview-edit", action: onEdit)
                     PreviewButton(title: "Copy", symbol: "doc.on.doc", id: "ssnap-preview-copy", action: onCopy)
+                    PreviewButton(title: "Text", symbol: "text.viewfinder", id: "ssnap-preview-text", action: onText)
+                        .help("Copy the text in this screenshot")
                 }
                 .padding(8)
             }

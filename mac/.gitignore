@@ -2,3 +2,4 @@
 build/
 .swiftpm/
 Vendor/
+*.p12

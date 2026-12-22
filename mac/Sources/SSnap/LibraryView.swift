@@ -10,6 +10,8 @@ struct LibraryItem: Identifiable, Equatable {
     let size: Int
     let isVideo: Bool
 
+    var isGIF: Bool { url.pathExtension.lowercased() == "gif" }
+
     var id: URL { url }
     var title: String { url.deletingPathExtension().lastPathComponent }
     /// Changes when the file is replaced (re-encoded), so cached thumbnails and info are refreshed.
@@ -18,20 +20,51 @@ struct LibraryItem: Identifiable, Equatable {
 
 struct VideoInfo {
     var duration: Double
+    var size: CGSize?
     var codec: String
+}
+
+enum LibraryFilter: String, CaseIterable, Identifiable {
+    case all, screenshots, videos
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+
+    func includes(_ item: LibraryItem) -> Bool {
+        switch self {
+        case .all: true
+        case .screenshots: !item.isVideo && !item.isGIF
+        case .videos: item.isVideo || item.isGIF
+        }
+    }
+}
+
+/// Captures from one day.
+struct LibrarySection: Identifiable {
+    let day: Date
+    let items: [LibraryItem]
+    var id: Date { day }
+
+    var title: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        let sameYear = calendar.isDate(day, equalTo: Date(), toGranularity: .year)
+        return day.formatted(sameYear ? .dateTime.weekday(.wide).month(.wide).day() : .dateTime.year().month(.wide).day())
+    }
 }
 
 /// Recent captures in the save folder, plus thumbnails, video info and re-encoding progress.
 final class LibraryStore: ObservableObject {
     static let shared = LibraryStore()
 
-    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "avif"]
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "avif", "gif"]
     static let videoExtensions: Set<String> = ["mp4", "mov"]
 
     @Published private(set) var items: [LibraryItem] = []
     @Published private(set) var thumbnails: [String: NSImage] = [:]
     @Published private(set) var videoInfo: [String: VideoInfo] = [:]
     @Published var search = ""
+    @Published var filter = LibraryFilter.all
     @Published var hovered: URL?
     @Published var hoveredAction: String?
     @Published private(set) var copied: URL?
@@ -46,17 +79,30 @@ final class LibraryStore: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.reload() }
             .store(in: &cancellables)
-        Transcoder.shared.objectWillChange
+        Transcoder.shared.objectWillChange.merge(with: GIFExporter.shared.objectWillChange)
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
     }
 
     var visibleItems: [LibraryItem] {
         let query = search.trimmingCharacters(in: .whitespaces)
-        return query.isEmpty ? items : items.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        return items.filter { filter.includes($0) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
+    }
+
+    /// Visible captures by day, newest first.
+    var sections: [LibrarySection] {
+        Dictionary(grouping: visibleItems) { Calendar.current.startOfDay(for: $0.date) }
+            .map { LibrarySection(day: $0.key, items: $0.value) }
+            .sorted { $0.day > $1.day }
+    }
+
+    func clearHover() {
+        hovered = nil
+        hoveredAction = nil
     }
 
     func progress(for item: LibraryItem) -> Double? { Transcoder.shared.progress[item.url] }
+    func gifProgress(for item: LibraryItem) -> Double? { GIFExporter.shared.progress[item.url] }
     func isRecording(_ item: LibraryItem) -> Bool { ScreenRecorder.current?.url == item.url }
 
     func reload() {
@@ -99,7 +145,9 @@ final class LibraryStore: ObservableObject {
             case kCMVideoCodecType_H264: codec = "H.264"
             default: codec = item.url.pathExtension.uppercased()
             }
-            self?.videoInfo[key] = VideoInfo(duration: duration.seconds, codec: codec)
+            let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+            self?.videoInfo[key] = VideoInfo(duration: duration.seconds, size: CGSize(width: Int(dimensions.width), height: Int(dimensions.height)),
+                                             codec: codec)
         }
     }
 
@@ -123,7 +171,7 @@ final class LibraryStore: ObservableObject {
     func copy(_ item: LibraryItem) {
         let pasteboardItem = NSPasteboardItem()
         pasteboardItem.setString(item.url.absoluteString, forType: .fileURL)
-        if !item.isVideo, let image = NSImage(contentsOf: item.url), let tiff = image.tiffRepresentation {
+        if !item.isVideo, !item.isGIF, let image = NSImage(contentsOf: item.url), let tiff = image.tiffRepresentation {
             pasteboardItem.setData(tiff, forType: .tiff)
             if let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
                 pasteboardItem.setData(png, forType: .png)
@@ -139,6 +187,7 @@ final class LibraryStore: ObservableObject {
 
     /// Moves the file, and its editable project if any, to the Trash.
     func delete(_ item: LibraryItem) {
+        QuickPreview.shared.rowExited(item)
         let projects = item.url.deletingLastPathComponent().appendingPathComponent("Projects", isDirectory: true)
         let name = item.title
         let related = ["\(name).json", "\(name)-source.png", "\(name).video.json", "\(name)-source.mp4", "\(name)-source.mov"]
@@ -165,12 +214,16 @@ struct LibraryView: View {
                 UpdateBanner(release: release, updater: updater)
             }
             actions
+            filterBar
             Divider()
             list
             Divider()
             footer
         }
-        .frame(width: 380, height: 580)
+        .frame(width: 400, height: 600)
+        // The popover material alone turns muddy over windows of the opposite brightness.
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.8))
+        .tint(settings.accent.color)
     }
 
     private var header: some View {
@@ -203,13 +256,36 @@ struct LibraryView: View {
                        help: help("Capture an area or window", settings.captureAreaShortcut), id: "ssnap-library-capture") { perform(.captureArea) }
             ActionTile(title: "Full Screen", symbol: "display", store: store,
                        help: help("Capture the full screen", settings.captureScreenShortcut), id: "ssnap-library-capture-screen") { perform(.captureScreen) }
-            ActionTile(title: "Record", symbol: "rectangle.dashed.badge.record", store: store,
+            ActionTile(title: "Record", symbol: "rectangle.dashed.badge.record", color: .red, store: store,
                        help: help("Record an area or window", settings.recordAreaShortcut), id: "ssnap-library-record") { perform(.recordArea) }
-            ActionTile(title: "Record Screen", symbol: "menubar.dock.rectangle.badge.record", store: store,
+            ActionTile(title: "Record Screen", symbol: "menubar.dock.rectangle.badge.record", color: .red, store: store,
                        help: help("Record the full screen", settings.recordScreenShortcut), id: "ssnap-library-record-screen") { perform(.recordScreen) }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 4) {
+            ForEach(LibraryFilter.allCases) { filter in
+                let selected = store.filter == filter
+                Button { store.filter = filter } label: {
+                    Text(filter.title)
+                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.primary.opacity(selected ? 0.12 : 0)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("ssnap-library-filter-\(filter.rawValue)")
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     private func help(_ text: String, _ shortcut: Shortcut?) -> String {
@@ -218,24 +294,43 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var list: some View {
-        let items = store.visibleItems
-        if items.isEmpty {
+        let sections = store.sections
+        if sections.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: store.search.isEmpty ? "photo.on.rectangle.angled" : "magnifyingglass")
                     .font(.system(size: 30, weight: .light))
                     .foregroundStyle(.tertiary)
-                Text(store.search.isEmpty ? "No captures yet" : "Nothing matches “\(store.search)”")
+                Text(emptyMessage)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    ForEach(items) { LibraryRow(item: $0, store: store) }
+                    ForEach(sections) { section in
+                        Text(section.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 8)
+                            .padding(.bottom, 2)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(section.items) { LibraryRow(item: $0, store: store) }
+                    }
                 }
                 .padding(6)
             }
             .accessibilityIdentifier("ssnap-library-list")
+        }
+    }
+
+    private var emptyMessage: String {
+        if !store.search.isEmpty { return "Nothing matches “\(store.search)”" }
+        switch store.filter {
+        case .all: return "No captures yet"
+        case .screenshots: return "No screenshots yet"
+        case .videos: return "No videos yet"
         }
     }
 
@@ -253,7 +348,8 @@ struct LibraryView: View {
                 .help("SSnap version")
                 .accessibilityIdentifier("ssnap-library-version")
             Button("Quit") { NSApp.terminate(nil) }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
                 .accessibilityIdentifier("ssnap-library-quit")
         }
         .padding(.horizontal, 14)
@@ -288,7 +384,7 @@ private struct UpdateBanner: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.1)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(.tint.opacity(0.12)))
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
         .accessibilityIdentifier("ssnap-library-update-banner")
@@ -317,6 +413,8 @@ private struct HeaderButton: View {
 private struct ActionTile: View {
     let title: String
     let symbol: String
+    /// nil uses the accent color.
+    var color: Color?
     @ObservedObject var store: LibraryStore
     let help: String
     let id: String
@@ -329,6 +427,7 @@ private struct ActionTile: View {
                 Image(systemName: symbol)
                     .font(.system(size: 15, weight: .regular))
                     .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(color.map(AnyShapeStyle.init) ?? AnyShapeStyle(.tint))
                     .frame(height: 18)
                 Text(title)
                     .font(.system(size: 10.5, weight: .medium))
@@ -356,6 +455,10 @@ private struct LibraryRow: View {
 
     private var isHovered: Bool { store.hovered == item.url }
 
+    private var buttonCount: CGFloat { item.isGIF ? 3 : 4 }
+    private var showsActions: Bool { isHovered && !store.isRecording(item) }
+
+    // Hovering must never change the layout: the height is fixed and the buttons lie on top of the text, which fades out under them.
     var body: some View {
         HStack(spacing: 10) {
             thumbnail
@@ -366,10 +469,27 @@ private struct LibraryRow: View {
                     .truncationMode(.middle)
                 status
             }
-            Spacer(minLength: 4)
-            if isHovered && !store.isRecording(item) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .mask {
+                HStack(spacing: 0) {
+                    Color.black
+                    if showsActions {
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 24)
+                        Color.clear.frame(width: RowButton.size * buttonCount + 2 * (buttonCount - 1))
+                    }
+                }
+            }
+        }
+        .frame(height: 46)
+        .overlay(alignment: .trailing) {
+            if showsActions {
                 HStack(spacing: 2) {
                     RowButton(symbol: store.copied == item.url ? "checkmark" : "doc.on.doc", help: "Copy", id: "ssnap-library-row-copy") { store.copy(item) }
+                    if item.isVideo {
+                        RowButton(symbol: "photo.stack", help: "Save as GIF", id: "ssnap-library-row-gif") { GIFExporter.shared.export(item.url) }
+                    } else if !item.isGIF {
+                        RowButton(symbol: "text.viewfinder", help: "Copy Text", id: "ssnap-library-row-text") { TextRecognizer.copyText(from: item.url) }
+                    }
                     RowButton(symbol: "folder", help: "Show in Finder", id: "ssnap-library-row-reveal") { store.reveal(item) }
                     RowButton(symbol: "trash", help: "Move to Trash", id: "ssnap-library-row-delete", destructive: true) { store.delete(item) }
                 }
@@ -377,16 +497,33 @@ private struct LibraryRow: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(isHovered ? Color.primary.opacity(0.08) : .clear))
+        .background(RoundedRectangle(cornerRadius: 10).fill(isHovered ? Color.primary.opacity(0.08) : .clear))
         .contentShape(Rectangle())
         .onHover { inside in
-            if inside { store.hovered = item.url } else if store.hovered == item.url { store.hovered = nil }
+            if inside {
+                store.hovered = item.url
+            } else {
+                if store.hovered == item.url { store.hovered = nil }
+                QuickPreview.shared.rowExited(item)
+            }
         }
         .onTapGesture { store.open(item) }
+        .onDrag {
+            QuickPreview.shared.close()
+            guard !store.isRecording(item) else { return NSItemProvider() }
+            return NSItemProvider(contentsOf: item.url) ?? NSItemProvider()
+        } preview: {
+            thumbnailImage.frame(width: 96, height: 62).clipShape(RoundedRectangle(cornerRadius: 7))
+        }
         .contextMenu {
             Button("Open") { store.open(item) }
-            Button("Edit") { store.edit(item) }
+            if !item.isGIF { Button("Edit") { store.edit(item) } }
             Button("Copy") { store.copy(item) }
+            if item.isVideo {
+                Button("Save as GIF") { GIFExporter.shared.export(item.url) }
+            } else if !item.isGIF {
+                Button("Copy Text") { TextRecognizer.copyText(from: item.url) }
+            }
             Button("Show in Finder") { store.reveal(item) }
             Divider()
             Button("Move to Trash") { store.delete(item) }
@@ -394,27 +531,44 @@ private struct LibraryRow: View {
         .accessibilityIdentifier("ssnap-library-row")
     }
 
+    @ViewBuilder
+    private var thumbnailImage: some View {
+        if let image = store.thumbnails[item.cacheKey] {
+            Image(nsImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+        } else {
+            Image(systemName: item.isVideo ? "film" : "photo").foregroundStyle(.tertiary)
+        }
+    }
+
     private var thumbnail: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.08))
-            if let image = store.thumbnails[item.cacheKey] {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                Image(systemName: item.isVideo ? "film" : "photo").foregroundStyle(.tertiary)
-            }
+            thumbnailImage
+        }
+        .frame(width: 72, height: 46)
+        .overlay(alignment: .bottomTrailing) {
             if item.isVideo {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(.black.opacity(0.55)))
+                HStack(spacing: 3) {
+                    Image(systemName: "play.fill").font(.system(size: 6.5, weight: .bold))
+                    if let info = store.videoInfo[item.cacheKey] {
+                        Text(Self.duration(info.duration)).font(.system(size: 9, weight: .semibold)).monospacedDigit()
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.65)))
+                .padding(3)
             }
         }
-        .frame(width: 64, height: 42)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { QuickPreview.shared.thumbnailEntered(item) } else { QuickPreview.shared.thumbnailExited() }
+        }
     }
 
     @ViewBuilder
@@ -424,59 +578,62 @@ private struct LibraryRow: View {
                 Circle().fill(.red).frame(width: 7, height: 7)
                 Text("Recording…").font(.caption).foregroundStyle(.red)
             }
+        } else if let progress = store.gifProgress(for: item) {
+            VStack(alignment: .leading, spacing: 3) {
+                RowProgress(value: progress)
+                Text(progress > 0 ? "Making GIF…" : "Waiting to make GIF").font(.caption).foregroundStyle(.secondary)
+            }
         } else if let progress = store.progress(for: item) {
             VStack(alignment: .leading, spacing: 3) {
-                ProgressView(value: progress)
-                    .progressViewStyle(.linear)
-                    .controlSize(.small)
-                    .tint(.accentColor)
+                RowProgress(value: progress)
                 Text(progress > 0 ? "Optimizing… \(Int(progress * 100))%" : "Waiting to optimize")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         } else {
-            HStack(spacing: 5) {
-                Text(Self.date(item.date))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let info = store.videoInfo[item.cacheKey] {
-                    Chip(text: Self.duration(info.duration))
-                    Chip(text: info.codec)
-                } else if !item.isVideo {
-                    Chip(text: item.url.pathExtension.uppercased())
-                }
-                Chip(text: ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file))
-            }
+            Text(details)
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 
-    private static func date(_ date: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) { return date.formatted(date: .omitted, time: .shortened) }
-        if calendar.isDateInYesterday(date) { return "Yesterday" }
-        let sameYear = calendar.isDate(date, equalTo: Date(), toGranularity: .year)
-        return date.formatted(sameYear ? .dateTime.month(.abbreviated).day() : .dateTime.year().month(.abbreviated).day())
+    /// The section header already says which day it was.
+    private var details: String {
+        let format = item.isVideo ? store.videoInfo[item.cacheKey]?.codec : item.url.pathExtension.uppercased()
+        return [item.date.formatted(date: .omitted, time: .shortened), format,
+                ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file)]
+            .compactMap { $0 }
+            .joined(separator: "  ·  ")
     }
 
     private static func duration(_ seconds: Double) -> String {
         let s = Int(seconds.rounded())
-        return s < 60 ? "\(s) sec" : String(format: "%d:%02d", s / 60, s % 60)
+        return s < 3600 ? String(format: "%d:%02d", s / 60, s % 60) : String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
     }
 }
 
-private struct Chip: View {
-    let text: String
+/// The macOS 27 linear ProgressView ignores the tint and draws red.
+private struct RowProgress: View {
+    let value: Double
+
     var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.08)))
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.12))
+                Capsule().fill(.tint).frame(width: geometry.size.width * min(1, max(0, value)))
+            }
+        }
+        .frame(height: 4)
+        .accessibilityElement()
+        .accessibilityLabel("Progress")
+        .accessibilityValue("\(Int(value * 100))%")
     }
 }
 
 private struct RowButton: View {
+    static let size: CGFloat = 26
     let symbol: String
     let help: String
     let id: String
@@ -488,7 +645,7 @@ private struct RowButton: View {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(destructive ? Color.red : Color.primary)
-                .frame(width: 26, height: 26)
+                .frame(width: Self.size, height: Self.size)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.08)))
         }
         .buttonStyle(.plain)

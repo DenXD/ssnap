@@ -2,13 +2,15 @@ import AppKit
 import Combine
 import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var statusMenu: NSMenu?
     private lazy var popover: NSPopover = {
         let popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
+        popover.delegate = self
+        popover.appearance = AppSettings.shared.theme.appearance
         popover.contentViewController = NSHostingController(rootView: LibraryView { [weak self] in self?.perform($0) })
         return popover
     }()
@@ -35,6 +37,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
+        settings.$theme
+            .sink { [weak self] theme in
+                NSApp.appearance = theme.appearance
+                self?.popover.appearance = theme.appearance
+            }
+            .store(in: &cancellables)
+
+        QuickPreview.shared.anchorWindow = { [weak self] in
+            guard let popover = self?.popover, popover.isShown else { return nil }
+            return popover.contentViewController?.view.window
+        }
         ScreenRecorder.onChange = { [weak self] in
             self?.updateStatusItem()
             LibraryStore.shared.reload()
@@ -61,6 +74,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        QuickPreview.shared.close()
+        LibraryStore.shared.clearHover()
     }
 
     private func perform(_ action: LibraryAction) {
@@ -112,19 +130,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // While recording, the menu bar icon turns into a stop button.
+    // While recording, the menu bar icon turns into a pulsing red stop button.
     private func updateStatusItem() {
         guard let button = statusItem.button else { return }
         if ScreenRecorder.current != nil {
             popover.performClose(nil)
-            button.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "Stop Recording")
-            button.contentTintColor = .systemRed
+            // The color is baked into the image: the macOS 27 menu bar ignores contentTintColor.
+            let image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "Stop Recording")?
+                .withSymbolConfiguration(.init(paletteColors: [.white, .systemRed]))
+            image?.isTemplate = false
+            button.image = image
             button.toolTip = "Stop Recording"
+            if ScreenRecorder.current?.isPaused == true {
+                button.layer?.removeAnimation(forKey: Self.pulseKey)
+            } else {
+                startPulse(on: button)
+            }
         } else {
             button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "SSnap")
-            button.contentTintColor = nil
             button.toolTip = nil
+            button.layer?.removeAnimation(forKey: Self.pulseKey)
         }
+    }
+
+    private static let pulseKey = "ssnap-recording-pulse"
+
+    private func startPulse(on button: NSStatusBarButton) {
+        button.wantsLayer = true
+        guard button.layer?.animation(forKey: Self.pulseKey) == nil else { return }
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.35
+        pulse.duration = 0.8
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.isRemovedOnCompletion = false
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        button.layer?.add(pulse, forKey: Self.pulseKey)
     }
 
     private func makeStatusMenu(_ shortcuts: Shortcuts) -> NSMenu {

@@ -15,7 +15,7 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         if window == nil { makeWindow() }
         guard confirmDiscardingChanges() else { return }
         self.url = url
-        if Self.isVideo(url) || isBusy(url) {
+        if Self.isVideo(url) || Self.isGIF(url) || isBusy(url) {
             showViewer()
         } else {
             edit()
@@ -33,8 +33,10 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         LibraryStore.videoExtensions.contains(url.pathExtension.lowercased())
     }
 
+    private static func isGIF(_ url: URL) -> Bool { url.pathExtension.lowercased() == "gif" }
+
     private func isBusy(_ url: URL) -> Bool {
-        Transcoder.shared.progress[url] != nil || ScreenRecorder.current?.url == url
+        GIFExporter.shared.progress[url] != nil || Transcoder.shared.progress[url] != nil || ScreenRecorder.current?.url == url
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -102,6 +104,7 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
             imageView.identifier = NSUserInterfaceItemIdentifier("ssnap-media-image")
             imageView.image = NSImage(contentsOf: url)
             imageView.imageScaling = .scaleProportionallyDown
+            imageView.animates = true
             media = imageView
         }
 
@@ -115,17 +118,23 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         let edit = NSButton(title: "Edit", target: nil, action: nil)
         edit.identifier = NSUserInterfaceItemIdentifier("ssnap-media-edit")
         edit.bezelStyle = .push
-        edit.bezelColor = .controlAccentColor
+        edit.bezelColor = .ssnapAccent
         edit.keyEquivalent = "e"
         edit.keyEquivalentModifierMask = []
         edit.toolTip = "Edit (E)"
         edit.onClick { [weak self] in self?.edit() }
+
+        let gif = button("photo.stack", "Save as GIF", "ssnap-media-gif") { GIFExporter.shared.export(url) }
+        gif.isHidden = !isVideo
+        // The editor would flatten a GIF to one frame.
+        edit.isHidden = Self.isGIF(url)
 
         let bar = NSStackView(views: [
             previous, next, NSView(),
             button("doc.on.doc", "Copy", "ssnap-media-copy") { [weak self] in
                 if let item = self?.item { LibraryStore.shared.copy(item) }
             },
+            gif,
             button("folder", "Show in Finder", "ssnap-media-reveal") { NSWorkspace.shared.activateFileViewerSelecting([url]) },
             button("trash", "Move to Trash", "ssnap-media-delete") { [weak self] in self?.deleteCurrent() },
             edit,
@@ -156,11 +165,11 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
     // MARK: - Editing
 
     private func edit() {
-        guard let url, let window, !isEditing else { return }
+        guard let url, let window, !isEditing, !Self.isGIF(url) else { return }
         if isBusy(url) {
             let alert = NSAlert()
             alert.messageText = "This capture is still being written"
-            alert.informativeText = "Wait until recording or background re-encoding finishes, then edit it."
+            alert.informativeText = "Wait until recording background re-encoding or GIF export finishes, then edit it."
             alert.beginSheetModal(for: window, completionHandler: nil)
             return
         }
@@ -212,6 +221,12 @@ private final class MediaRootView: NSView {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("ssnap-media-viewer")
         bar.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        // The media takes all the space left, whatever size its image is.
+        bar.setHuggingPriority(.required, for: .vertical)
+        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            content.setContentHuggingPriority(.init(1), for: axis)
+            content.setContentCompressionResistancePriority(.init(1), for: axis)
+        }
         [bar, content].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             addSubview($0)
