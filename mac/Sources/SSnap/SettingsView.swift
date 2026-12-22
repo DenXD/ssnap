@@ -109,6 +109,17 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    Toggle("Search the text in screenshots", isOn: $settings.searchText)
+                        .accessibilityIdentifier("ssnap-settings-search-text")
+                } header: {
+                    Text("Search")
+                } footer: {
+                    Footnote("The text is read on this Mac and stays on it. Turning this off deletes what was read.")
+                }
+                Section {
+                    LabeledContent("Permission, shortcut and startup") {
+                        Button("Show Welcome Guide") { WelcomeWindowController.shared.show() }
+                    }
                     LabeledContent("All settings and shortcuts") {
                         Button("Restore Defaults") { settings.resetToDefaults() }
                     }
@@ -154,6 +165,13 @@ struct SettingsView: View {
                 } footer: {
                     Footnote("Example: \(settings.fileNameExample). The clipboard always gets a PNG so it pastes everywhere. AVIF and HEIC files are much smaller than PNG.")
                 }
+                Section {
+                    Picker("Delay before screenshots", selection: $settings.captureDelay) {
+                        ForEach(CaptureDelay.allCases) { Text($0.title).tag($0) }
+                    }
+                } footer: {
+                    Footnote("Time to open a menu or show a tooltip. Click the countdown, or press the shortcut again, to cancel.")
+                }
                 Section("After capture") {
                     Picker("Captures", selection: $settings.doneAction) {
                         ForEach(DoneAction.allCases) { Text($0.title).tag($0) }
@@ -186,12 +204,30 @@ struct SettingsView: View {
                     Picker("Resolution", selection: $settings.videoResolution) {
                         ForEach(VideoResolution.allCases) { Text($0.title).tag($0) }
                     }
+                    Picker("Countdown", selection: $settings.recordingCountdown) {
+                        ForEach(CaptureDelay.allCases) { Text($0.title).tag($0) }
+                    }
                     Toggle("Show floating controls while recording", isOn: $settings.showRecordingBar)
                         .accessibilityIdentifier("ssnap-settings-recording-bar")
                 } header: {
                     Text("Screen recording")
                 } footer: {
                     Footnote("Defaults for new recordings; the bar shown before recording can change them for one recording. HEVC files are about 30% smaller than H.264 at the same quality; H.264 plays everywhere. 65% keeps text sharp. \"As on screen\" keeps text exactly as readable as you see it, with 4× fewer pixels than Retina.")
+                }
+                Section {
+                    Toggle("Record system sound", isOn: $settings.recordSystemAudio)
+                        .accessibilityIdentifier("ssnap-settings-system-sound")
+                    Picker("Microphone", selection: $settings.microphone) {
+                        ForEach(MicrophoneCapture.choices, id: \.id) { Text($0.title).tag($0.id) }
+                        if !MicrophoneCapture.choices.contains(where: { $0.id == settings.microphone }) {
+                            Text("Not connected").tag(settings.microphone)
+                        }
+                    }
+                    .accessibilityIdentifier("ssnap-settings-microphone")
+                } header: {
+                    Text("Sound")
+                } footer: {
+                    Footnote("Double-clicking the menu bar icon records the screen with both right away, whatever is chosen here. When both are recorded, the video editor can turn each one off or make it quieter. macOS asks for the microphone the first time you record with it. If the chosen microphone isn't connected, the default one is used.")
                 }
                 Section {
                     Picker("Size", selection: $settings.gifSize) {
@@ -267,10 +303,26 @@ struct SettingsView: View {
                         Footnote("Idle means a minute without keyboard or mouse, little load from other apps and power from the adapter. Compression pauses as soon as you are back.")
                     }
                 }
+                Section {
+                    Picker("Move captures to the Trash", selection: $settings.cleanupAge) {
+                        ForEach(CleanupAge.allCases) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("ssnap-settings-cleanup-age")
+                    Picker("Keep all captures under", selection: $settings.cleanupSize) {
+                        ForEach(CleanupSize.allCases) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("ssnap-settings-cleanup-size")
+                    if settings.cleanupAge != .never || settings.cleanupSize != .unlimited { CleanupStatus() }
+                } header: {
+                    Text("Automatic cleanup")
+                } footer: {
+                    Footnote("Checked every hour, oldest captures first. The last 24 hours always stay when space runs over the limit. Only files named “\(settings.fileNamePrefix) date at time” are moved, and the space is free once you empty the Trash.")
+                }
             case .shortcuts:
                 Section {
                     LabeledContent("Capture area") { ShortcutRecorder(shortcut: $settings.captureAreaShortcut) }
                     LabeledContent("Capture full screen") { ShortcutRecorder(shortcut: $settings.captureScreenShortcut) }
+                    LabeledContent("Capture last area") { ShortcutRecorder(shortcut: $settings.captureLastShortcut) }
                     LabeledContent("Record area") { ShortcutRecorder(shortcut: $settings.recordAreaShortcut) }
                     LabeledContent("Record full screen") { ShortcutRecorder(shortcut: $settings.recordScreenShortcut) }
                     if let warning = shortcutWarning {
@@ -301,7 +353,7 @@ struct SettingsView: View {
     }
 
     private var shortcutWarning: String? {
-        let shortcuts = [settings.captureAreaShortcut, settings.captureScreenShortcut,
+        let shortcuts = [settings.captureAreaShortcut, settings.captureScreenShortcut, settings.captureLastShortcut,
                          settings.recordAreaShortcut, settings.recordScreenShortcut].compactMap { $0 }
         if shortcuts.enumerated().contains(where: { i, s in shortcuts[(i + 1)...].contains(s) }) {
             return "Two actions use the same shortcut."
@@ -389,6 +441,23 @@ private struct UpdateStatus: View {
     private var installButton: some View {
         Button("Install and Relaunch") { updater.install() }
             .accessibilityIdentifier("ssnap-settings-install-update")
+    }
+}
+
+/// What the cleanup settings would move to the Trash now.
+private struct CleanupStatus: View {
+    // Drawn again when the library or the settings change.
+    @ObservedObject private var store = LibraryStore.shared
+    @ObservedObject private var settings = AppSettings.shared
+
+    var body: some View {
+        let expired = Cleaner.shared.expired()
+        let size = ByteCountFormatter.string(fromByteCount: Int64(expired.reduce(0) { $0 + $1.size }), countStyle: .file)
+        LabeledContent(expired.isEmpty ? "Nothing to clean up now" : "\(expired.count) \(expired.count == 1 ? "capture" : "captures") (\(size)) to move now") {
+            Button("Clean Up Now") { Cleaner.shared.clean() }
+                .disabled(expired.isEmpty)
+                .accessibilityIdentifier("ssnap-settings-clean-now")
+        }
     }
 }
 

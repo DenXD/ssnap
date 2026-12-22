@@ -15,6 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return popover
     }()
     private var hotKeys: [HotKey] = []
+    private var clicks = MenuBarClicks()
+    private var appBeforePanel: NSRunningApplication?
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -30,9 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let settings = AppSettings.shared
         settings.$captureAreaShortcut
             .combineLatest(settings.$captureScreenShortcut, settings.$recordAreaShortcut, settings.$recordScreenShortcut)
-            .combineLatest(settings.$isRecordingShortcut)
-            .sink { [weak self] shortcuts, isRecording in
-                self?.registerHotKeys(Shortcuts(area: shortcuts.0, screen: shortcuts.1, recordArea: shortcuts.2,
+            .combineLatest(settings.$captureLastShortcut, settings.$isRecordingShortcut)
+            .sink { [weak self] shortcuts, last, isRecording in
+                self?.registerHotKeys(Shortcuts(area: shortcuts.0, screen: shortcuts.1, last: last, recordArea: shortcuts.2,
                                                 recordScreen: shortcuts.3), paused: isRecording)
             }
             .store(in: &cancellables)
@@ -56,29 +58,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         LibraryStore.shared.reload()
         Transcoder.shared.start()
         Updater.shared.start()
+        Cleaner.shared.start()
+        WelcomeWindowController.shared.showIfNeeded()
+        Task { @MainActor in
+            guard let url = await RecordingRecovery.recover() else { return }
+            LibraryStore.shared.reload()
+            Transcoder.shared.enqueue(url)
+            Toast.show("Saved the recording that was interrupted", on: nil, duration: 5)
+        }
+    }
+
+    /// Quitting while recording saves the recording first.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let recorder = ScreenRecorder.current else { return .terminateNow }
+        Task { @MainActor in
+            await recorder.stopAndWait()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         Transcoder.shared.stop()
     }
 
-    // Left click: recent captures. Right click: the classic menu. While recording, any click stops it.
+    // Left click: recent captures. Double-click: record everything. Right click: the classic menu.
+    // While recording, any click stops it.
     @objc private func statusItemClicked() {
-        if let recorder = ScreenRecorder.current {
-            recorder.stop()
-        } else if NSApp.currentEvent?.type == .rightMouseUp {
+        let isBusy = Countdown.current != nil || ScreenRecorder.current != nil
+        if !isBusy, NSApp.currentEvent?.type == .rightMouseUp {
             popover.performClose(nil)
             statusItem.menu = statusMenu
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
-        } else if popover.isShown {
+            return
+        }
+        switch clicks.click(at: Date(), isBusy: isBusy) {
+        case .stop where Countdown.current != nil: Countdown.cancel()
+        case .stop: ScreenRecorder.current?.stop()
+        case .togglePanel: togglePanel()
+        case .recordEverything:
+            recordEverything()
+            // The panel took the keyboard from the app that is about to be recorded.
+            appBeforePanel?.activate()
+        case .nothing: break
+        }
+    }
+
+    private func togglePanel() {
+        if popover.isShown {
             popover.performClose(nil)
         } else if let button = statusItem.button {
             LibraryStore.shared.reload()
+            appBeforePanel = NSWorkspace.shared.frontmostApplication
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }
+    }
+
+    /// The whole screen with the pointer on it, with system sound and microphone, without countdown.
+    @objc private func recordEverything() {
+        popover.performClose(nil)
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? .main else { return }
+        ScreenRecorder.startEverything(on: screen)
     }
 
     func popoverWillClose(_ notification: Notification) {
@@ -102,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private struct Shortcuts {
-        var area, screen, recordArea, recordScreen: Shortcut?
+        var area, screen, last, recordArea, recordScreen: Shortcut?
     }
 
     // Hotkeys are paused while a shortcut is being recorded, so the current combo can be typed.
@@ -113,8 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard !paused else { return }
 
         let actions: [(Shortcut?, () -> Void)] = [
-            (shortcuts.area, { CaptureSession.start(fullScreen: false) }),
-            (shortcuts.screen, { CaptureSession.start(fullScreen: true) }),
+            (shortcuts.area, { CaptureSession.start(.selection) }),
+            (shortcuts.screen, { CaptureSession.start(.fullScreen) }),
+            (shortcuts.last, { CaptureSession.start(.lastArea) }),
             (shortcuts.recordArea, { [weak self] in self?.toggleRecording(fullScreen: false) }),
             (shortcuts.recordScreen, { [weak self] in self?.toggleRecording(fullScreen: true) }),
         ]
@@ -131,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let recorder = ScreenRecorder.current {
             recorder.stop()
         } else {
-            CaptureSession.start(fullScreen: fullScreen, video: true)
+            CaptureSession.start(fullScreen ? .fullScreen : .selection, video: true)
         }
     }
 
@@ -153,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         } else {
             button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "SSnap")
-            button.toolTip = nil
+            button.toolTip = "Double-click to record the screen with all sound"
             button.layer?.removeAnimation(forKey: Self.pulseKey)
         }
     }
@@ -178,9 +223,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let menu = NSMenu()
         menu.addItem(menuItem("Capture Area", #selector(captureArea), shortcut: shortcuts.area))
         menu.addItem(menuItem("Capture Full Screen", #selector(captureScreen), shortcut: shortcuts.screen))
+        menu.addItem(menuItem("Capture Last Area", #selector(captureLast), shortcut: shortcuts.last))
         menu.addItem(.separator())
         menu.addItem(menuItem("Record Area", #selector(recordArea), shortcut: shortcuts.recordArea))
         menu.addItem(menuItem("Record Full Screen", #selector(recordScreen), shortcut: shortcuts.recordScreen))
+        let everything = NSMenuItem(title: "Record Screen and All Sound", action: #selector(recordEverything), keyEquivalent: "")
+        everything.toolTip = "Starts right away. Double-clicking the menu bar icon does the same."
+        menu.addItem(everything)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Open Captures Folder", action: #selector(openFolder), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
@@ -223,10 +272,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return main
     }
 
-    @objc private func captureArea() { CaptureSession.start(fullScreen: false) }
-    @objc private func captureScreen() { CaptureSession.start(fullScreen: true) }
-    @objc private func recordArea() { CaptureSession.start(fullScreen: false, video: true) }
-    @objc private func recordScreen() { CaptureSession.start(fullScreen: true, video: true) }
+    @objc private func captureArea() { CaptureSession.start(.selection) }
+    @objc private func captureScreen() { CaptureSession.start(.fullScreen) }
+    @objc private func captureLast() { CaptureSession.start(.lastArea) }
+    @objc private func recordArea() { CaptureSession.start(.selection, video: true) }
+    @objc private func recordScreen() { CaptureSession.start(.fullScreen, video: true) }
     @objc private func openSettings() { SettingsWindowController.shared.show() }
     @objc private func checkForUpdates() {
         Updater.shared.check(userInitiated: true)
@@ -236,5 +286,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let url = AppSettings.shared.saveDirectory
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         NSWorkspace.shared.open(url)
+    }
+}
+
+/// What a click on the menu bar icon means. The panel opens on the first click without waiting for a second one.
+struct MenuBarClicks {
+    enum Action { case togglePanel, recordEverything, stop, nothing }
+    private enum Row { case new, panel, done }
+
+    var interval = NSEvent.doubleClickInterval
+    private var last = Date.distantPast
+    private var row = Row.new
+
+    /// `isBusy` while recording or counting down.
+    mutating func click(at now: Date, isBusy: Bool) -> Action {
+        if now.timeIntervalSince(last) >= interval { row = .new }
+        last = now
+        switch row {
+        case .new:
+            row = isBusy ? .done : .panel
+            return isBusy ? .stop : .togglePanel
+        case .panel:
+            row = .done
+            return isBusy ? .nothing : .recordEverything
+        // More clicks in a row neither stop what just started nor start what just stopped.
+        case .done:
+            return .nothing
+        }
     }
 }

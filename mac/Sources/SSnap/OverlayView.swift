@@ -14,6 +14,9 @@ protocol OverlayHost: AnyObject {
     func record(_ rect: CGRect, options: RecordingOptions, on overlay: OverlayView)
     func finish(_ overlay: OverlayView, save: Bool, copy: Bool)
     func cancel()
+    /// The area picked last time may be on another screen than the overlay that is asking.
+    var hasLastArea: Bool { get }
+    func chooseLastArea()
     /// Annotations or the selected annotation changed.
     func stateChanged(_ overlay: OverlayView)
 }
@@ -22,6 +25,8 @@ extension OverlayHost {
     var recordsVideo: Bool { false }
     func editingStarted(on overlay: OverlayView) {}
     func record(_ rect: CGRect, options: RecordingOptions, on overlay: OverlayView) {}
+    var hasLastArea: Bool { false }
+    func chooseLastArea() {}
     func stateChanged(_ overlay: OverlayView) {}
 }
 
@@ -35,6 +40,8 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     weak var host: OverlayHost?
     private let embedded: Bool
     private let canCrop: Bool
+    /// The screen this overlay covers; nil in an editor window.
+    private let display: CGDirectDisplayID?
 
     private enum Phase { case selecting, editing, recordSetup }
     private enum Drag {
@@ -86,13 +93,15 @@ final class OverlayView: NSView, NSTextFieldDelegate {
                       canvas: bounds)
     }
 
-    init(frame: CGRect, image: CGImage, windowRects: [CGRect], host: OverlayHost?, embedded: Bool = false, canCrop: Bool = true) {
+    init(frame: CGRect, image: CGImage, windowRects: [CGRect], host: OverlayHost?, embedded: Bool = false, canCrop: Bool = true,
+         display: CGDirectDisplayID? = nil) {
         screenImage = image
         scale = CGFloat(image.width) / frame.width
         self.windowRects = windowRects
         self.host = host
         self.embedded = embedded
         self.canCrop = canCrop
+        self.display = display
         super.init(frame: frame)
         identifier = NSUserInterfaceItemIdentifier("ssnap-overlay")
         if !embedded { addSubview(toolbar) }
@@ -148,12 +157,19 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
     /// A screenshot is saved right away; annotating happens afterwards in the editor window.
     func choose(_ rect: CGRect) {
+        if let display, rect != bounds { AppSettings.shared.lastArea = CaptureArea(display: display, rect: rect) }
         if host?.recordsVideo == true {
             startRecordSetup(rect)
         } else {
             state.selection = rect.intersection(bounds)
             finishWithDoneAction()
         }
+    }
+
+    /// The area picked last time, if it was on this screen and still fits.
+    var lastArea: CGRect? {
+        guard let area = AppSettings.shared.lastArea, area.display == display, bounds.contains(area.rect) else { return nil }
+        return area.rect
     }
 
     var hasChanges: Bool { !undoStack.isEmpty }
@@ -585,6 +601,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             cancelOperation(nil)
             return
         case 36, 76: // return, enter
+            if phase == .selecting { host?.chooseLastArea() }
             if phase == .editing { finishWithDoneAction() }
             if phase == .recordSetup { startRecording() }
             return
@@ -707,7 +724,14 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
         if phase == .selecting, !didDrag {
             let action = host?.recordsVideo == true ? "Drag to select an area to record" : "Drag to select an area"
-            drawHint("\(action)  ·  Click a window  ·  Click empty space for full screen  ·  Esc to cancel")
+            if let lastArea {
+                let path = NSBezierPath(rect: lastArea)
+                path.setLineDash([5, 4], count: 2, phase: 0)
+                NSColor(white: 1, alpha: 0.6).setStroke()
+                path.stroke()
+            }
+            let last = host?.hasLastArea == true ? "  ·  Return for the last area" : ""
+            drawHint("\(action)  ·  Click a window  ·  Click empty space for full screen\(last)  ·  Esc to cancel")
         }
     }
 

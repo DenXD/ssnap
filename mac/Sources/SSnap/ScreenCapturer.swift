@@ -13,21 +13,25 @@ enum ScreenCapturer {
     /// later denied calls point the user to System Settings.
     static func ensurePermission() -> Bool {
         if CGPreflightScreenCaptureAccess() { return true }
-        if !UserDefaults.standard.bool(forKey: requestedKey) {
-            UserDefaults.standard.set(true, forKey: requestedKey)
-            return CGRequestScreenCaptureAccess()
-        }
+        if requestPermissionOnce() { return CGPreflightScreenCaptureAccess() }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Screen Recording permission needed"
         alert.informativeText = "Enable SSnap in System Settings → Privacy & Security → Screen & System Audio Recording, then relaunch SSnap."
         alert.addButton(withTitle: "Open System Settings")
         alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
+        if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(permissionSettings) }
         return false
+    }
+
+    static let permissionSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+
+    /// Shows the system prompt. macOS does that only once, so later calls return false.
+    static func requestPermissionOnce() -> Bool {
+        guard !UserDefaults.standard.bool(forKey: requestedKey) else { return false }
+        UserDefaults.standard.set(true, forKey: requestedKey)
+        CGRequestScreenCaptureAccess()
+        return true
     }
 
     static func captureAllScreens() async throws -> [ScreenShot] {

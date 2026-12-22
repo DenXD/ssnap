@@ -7,6 +7,7 @@ final class RecordingBar: NSView {
     private let dot = NSView()
     private let timeLabel = NSTextField(labelWithString: "0:00")
     private var pauseButton: ToolButton!
+    private let microphoneIcon = NSImageView()
     private var timer: Timer?
 
     /// `region` is the recorded area in global coordinates; nil when the whole screen is recorded.
@@ -69,11 +70,17 @@ final class RecordingBar: NSView {
         let discard = ToolButton(symbol: "trash", tip: "Stop and move to Trash", target: self, action: #selector(discardTapped))
         discard.identifier = NSUserInterfaceItemIdentifier("ssnap-recording-discard")
 
-        let stack = NSStackView(views: [dot, timeLabel, pauseButton, stop, discard])
+        microphoneIcon.identifier = NSUserInterfaceItemIdentifier("ssnap-recording-microphone")
+        microphoneIcon.image = NSImage(systemSymbolName: "mic.fill", accessibilityDescription: "Microphone")
+        microphoneIcon.toolTip = "Microphone: green while it hears you"
+        microphoneIcon.isHidden = !recorder.recordsMicrophone
+
+        let stack = NSStackView(views: [dot, timeLabel, microphoneIcon, pauseButton, stop, discard])
         stack.orientation = .horizontal
         stack.spacing = 2
         stack.setCustomSpacing(8, after: dot)
         stack.setCustomSpacing(6, after: timeLabel)
+        stack.setCustomSpacing(6, after: microphoneIcon)
         stack.edgeInsets = NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 8)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
@@ -108,6 +115,9 @@ final class RecordingBar: NSView {
         timeLabel.stringValue = Self.format(recorder.elapsed)
         timeLabel.textColor = paused ? .secondaryLabelColor : .labelColor
         dot.layer?.backgroundColor = (paused ? NSColor.systemOrange : .systemRed).cgColor
+        if recorder.recordsMicrophone {
+            microphoneIcon.contentTintColor = recorder.takeMicrophonePeak() > 0.02 && !paused ? .systemGreen : .tertiaryLabelColor
+        }
         let tip = paused ? "Resume" : "Pause"
         if pauseButton.toolTip != tip {
             pauseButton.toolTip = tip

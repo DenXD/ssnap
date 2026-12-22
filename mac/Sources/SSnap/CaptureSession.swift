@@ -13,15 +13,30 @@ final class CaptureSession: OverlayHost {
         self.recordsVideo = recordsVideo
     }
 
-    static func start(fullScreen: Bool, video: Bool = false) {
+    enum Target {
+        /// The user picks an area or window.
+        case selection
+        case fullScreen
+        /// The area picked last time, without asking.
+        case lastArea
+    }
+
+    /// Screenshots wait for the delay in Settings first, with a countdown. Starting again while it runs cancels it.
+    static func start(_ target: Target, video: Bool = false) {
+        if Countdown.current != nil { return Countdown.cancel() }
         guard current == nil, ScreenRecorder.current == nil || !video, ScreenCapturer.ensurePermission() else { return }
-        let session = CaptureSession(recordsVideo: video)
-        current = session
-        Task { @MainActor in await session.begin(fullScreen: fullScreen) }
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        Countdown.run(seconds: video ? 0 : AppSettings.shared.captureDelay.rawValue, over: screen?.frame ?? .zero) {
+            guard current == nil else { return }
+            let session = CaptureSession(recordsVideo: video)
+            current = session
+            Task { @MainActor in await session.begin(target) }
+        }
     }
 
     @MainActor
-    private func begin(fullScreen: Bool) async {
+    private func begin(_ target: Target) async {
         let windowRects = ScreenCapturer.windowRects()
         let shots: [ScreenShot]
         do {
@@ -36,6 +51,8 @@ final class CaptureSession: OverlayHost {
         windows = shots.map { OverlayWindow(shot: $0, windowRects: windowRects, session: self) }
         windows.forEach { $0.orderFrontRegardless() }
 
+        if target == .lastArea, hasLastArea { return chooseLastArea() }
+
         let mouse = NSEvent.mouseLocation
         guard let active = windows.first(where: { $0.targetScreen.frame.contains(mouse) }) ?? windows.first else {
             close()
@@ -44,7 +61,7 @@ final class CaptureSession: OverlayHost {
         active.makeKeyAndOrderFront(nil)
         active.makeFirstResponder(active.overlay)
         windows.forEach { $0.overlay.updateHover() }
-        if fullScreen {
+        if target == .fullScreen {
             active.overlay.choose(active.overlay.bounds)
         }
     }
@@ -60,11 +77,21 @@ final class CaptureSession: OverlayHost {
         close()
     }
 
+    private var lastAreaWindow: OverlayWindow? { windows.first { $0.overlay.lastArea != nil } }
+    var hasLastArea: Bool { lastAreaWindow != nil }
+
+    func chooseLastArea() {
+        guard let window = lastAreaWindow, let area = window.overlay.lastArea else { return }
+        window.makeKeyAndOrderFront(nil)
+        window.overlay.choose(area)
+    }
+
     func record(_ rect: CGRect, options: RecordingOptions, on overlay: OverlayView) {
         let screen = (overlay.window as? OverlayWindow)?.targetScreen
         close()
         guard let screen else { return }
-        ScreenRecorder.start(screen: screen, rect: rect == overlay.bounds ? nil : rect, options: options)
+        let rect = rect == overlay.bounds ? nil : rect
+        Task { @MainActor in await ScreenRecorder.prepare(screen: screen, rect: rect, options: options) }
     }
 
     func finish(_ overlay: OverlayView, save: Bool, copy: Bool) {
@@ -95,7 +122,8 @@ final class OverlayWindow: NSPanel {
             .map { $0.offsetBy(dx: -frame.minX, dy: -frame.minY).intersection(bounds) }
             .filter { !$0.isEmpty }
         targetScreen = shot.screen
-        overlay = OverlayView(frame: bounds, image: shot.image, windowRects: localRects, host: session)
+        overlay = OverlayView(frame: bounds, image: shot.image, windowRects: localRects, host: session,
+                              display: shot.screen.displayID)
 
         // Non-activating so the previously active app keeps focus and ⌘V works right after.
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

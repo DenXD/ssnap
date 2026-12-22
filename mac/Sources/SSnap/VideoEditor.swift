@@ -11,7 +11,26 @@ struct TimedAnnotation: Codable, Equatable {
     func isVisible(at t: Double) -> Bool { start <= t && t < end }
 }
 
-/// Editable project for an edited video: the original recording, the trim and the timed annotations.
+/// A part of the video that is left out, in seconds of the source video.
+struct VideoCut: Codable, Equatable {
+    var start: Double
+    var end: Double
+
+    /// What stays of start...end without the cuts, which may overlap.
+    static func kept(from start: Double, to end: Double, cuts: [VideoCut]) -> [VideoCut] {
+        var result: [VideoCut] = []
+        var position = start
+        for cut in cuts.sorted(by: { $0.start < $1.start }) where cut.end > position && cut.start < end {
+            if cut.start > position { result.append(VideoCut(start: position, end: cut.start)) }
+            position = cut.end
+        }
+        if position < end { result.append(VideoCut(start: position, end: end)) }
+        // Less than a frame would be an empty piece.
+        return result.filter { $0.end - $0.start > 0.02 }
+    }
+}
+
+/// Editable project for an edited video: the original recording, the trim, the cuts and the timed annotations.
 struct VideoProjectFile: Codable {
     var schemaVersion = 1
     var createdAt: Date
@@ -21,6 +40,10 @@ struct VideoProjectFile: Codable {
     var canvasSize: CGSize
     var trimStart: Double
     var trimEnd: Double
+    /// Missing in projects from before 0.6.
+    var cuts: [VideoCut]?
+    /// By `SoundChannel.id`. Missing when all sound is as recorded.
+    var sound: [String: SoundLevel]?
     var annotations: [TimedAnnotation]
 
     static func url(for video: URL) -> URL {
@@ -133,19 +156,26 @@ final class VideoEditorView: NSView, OverlayHost {
     private var duration = 0.0
     private var trimStart = 0.0
     private var trimEnd = 0.0
+    private var cuts: [VideoCut] = []
+    private var sounds: [SoundChannel] = []
+    private var levels: [String: SoundLevel] = [:]
     private var canvasSize = CGSize(width: 16, height: 9)
     private var scale: CGFloat = 1
     private var frameRate: Float = 30
 
     private let timeline = TimelineView()
     private let playButton = NSButton()
+    private let cutButton = NSButton()
+    private var soundControls: [SoundControl] = []
     private let timeLabel = NSTextField(labelWithString: "")
-    private let hintLabel = NSTextField(labelWithString: "Pause and draw: shapes show for 3 seconds. Drag their bars to change when; drag the yellow edges to trim.")
+    private let hintLabel = NSTextField(labelWithString: "Pause and draw: shapes show for 3 seconds. Drag their bars to change when; drag the yellow edges to trim. The scissors cut out a part.")
     private let spinner = NSProgressIndicator()
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
+    private var tracksObservation: NSKeyValueObservation?
 
     private static let newAnnotationDuration = 3.0
+    private static let newCutDuration = 2.0
 
     init(url: URL, onClose: @escaping (Bool) -> Void) {
         self.url = url
@@ -190,13 +220,18 @@ final class VideoEditorView: NSView, OverlayHost {
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
-        [playButton, timeLabel, hintLabel, spinner].forEach(addSubview)
+        cutButton.identifier = NSUserInterfaceItemIdentifier("ssnap-video-cut")
+        cutButton.bezelStyle = .texturedRounded
+        cutButton.onClick { [weak self] in self?.toggleCut() }
+        [playButton, cutButton, timeLabel, hintLabel, spinner].forEach(addSubview)
+        updateCutButton()
         updatePlayButton()
 
         timeline.identifier = NSUserInterfaceItemIdentifier("ssnap-video-timeline")
         timeline.onSeek = { [weak self] t, final in self?.seek(to: t, final: final) }
         timeline.onSelect = { [weak self] id in self?.selectFromTimeline(id) }
         timeline.onTimingChanged = { [weak self] changed in self?.timingChanged(changed) }
+        timeline.onCutsChanged = { [weak self] cuts, edge, final in self?.cutsChanged(cuts, edge: edge, final: final) }
         timeline.onTrimChanged = { [weak self] start, end, edge, final in self?.trimChanged(start: start, end: end, edge: edge, final: final) }
         addSubview(timeline)
     }
@@ -219,6 +254,10 @@ final class VideoEditorView: NSView, OverlayHost {
         canvasSize = project?.canvasSize ?? CGSize(width: size.width / scale, height: size.height / scale)
         trimStart = project?.trimStart ?? 0
         trimEnd = min(project?.trimEnd ?? duration, duration)
+        cuts = project?.cuts ?? []
+        sounds = (try? await SoundChannel.load(from: asset)) ?? []
+        levels = project?.sound ?? [:]
+        addSoundControls()
         annotations = project?.annotations ?? []
 
         let renderer = VideoAnnotationRenderer(canvasSize: canvasSize)
@@ -228,6 +267,11 @@ final class VideoEditorView: NSView, OverlayHost {
         item.videoComposition = try? await renderer.composition(for: asset)
         item.forwardPlaybackEndTime = time(trimEnd)
         player.replaceCurrentItem(with: item)
+        // The tracks can be switched only once the player knows them.
+        tracksObservation = item.observe(\.tracks, options: .initial) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.chooseSoundTracks() }
+        }
+        applySound()
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: time(1.0 / 30), queue: .main) { [weak self] t in
             self?.timeChanged(t.seconds)
@@ -236,7 +280,7 @@ final class VideoEditorView: NSView, OverlayHost {
             DispatchQueue.main.async { self?.playbackStatusChanged() }
         }
 
-        timeline.configure(duration: duration, trimStart: trimStart, trimEnd: trimEnd, annotations: annotations)
+        timeline.configure(duration: duration, trimStart: trimStart, trimEnd: trimEnd, cuts: cuts, annotations: annotations)
         timeline.loadThumbnails(from: asset)
         needsLayout = true
         seek(to: trimStart, final: true)
@@ -250,12 +294,17 @@ final class VideoEditorView: NSView, OverlayHost {
         timeline.frame = CGRect(x: margin, y: margin, width: bounds.width - margin * 2, height: timelineHeight)
         let transportY = timeline.frame.maxY + 8
         playButton.frame = CGRect(x: margin, y: transportY, width: 40, height: transportHeight - 2)
+        cutButton.frame = CGRect(x: playButton.frame.maxX + 6, y: transportY, width: 40, height: transportHeight - 2)
         timeLabel.sizeToFit()
-        timeLabel.frame = CGRect(x: playButton.frame.maxX + 10, y: transportY + (transportHeight - timeLabel.frame.height) / 2,
+        timeLabel.frame = CGRect(x: cutButton.frame.maxX + 10, y: transportY + (transportHeight - timeLabel.frame.height) / 2,
                                  width: max(timeLabel.frame.width, 150), height: timeLabel.frame.height)
         spinner.frame = CGRect(x: bounds.width - margin - 16, y: transportY + 7, width: 16, height: 16)
         hintLabel.sizeToFit()
-        let hintX = timeLabel.frame.maxX + 12
+        var hintX = timeLabel.frame.maxX + 12
+        for control in soundControls {
+            control.frame = CGRect(x: hintX, y: transportY, width: SoundControl.width, height: transportHeight - 2)
+            hintX = control.frame.maxX + 12
+        }
         hintLabel.frame = CGRect(x: hintX, y: transportY + (transportHeight - hintLabel.frame.height) / 2,
                                  width: max(0, spinner.frame.minX - 8 - hintX), height: hintLabel.frame.height)
 
@@ -284,6 +333,7 @@ final class VideoEditorView: NSView, OverlayHost {
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 49: togglePlay() // space
+        case 40: toggleCut() // k
         case 123: stepFrames(-1)
         case 124: stepFrames(1)
         default: super.keyDown(with: event)
@@ -344,6 +394,83 @@ final class VideoEditorView: NSView, OverlayHost {
     private func timeChanged(_ t: Double) {
         timeline.playhead = t
         timeLabel.stringValue = "\(Self.format(t)) / \(Self.format(duration))"
+        updateCutButton()
+        // Playback jumps over what is cut out.
+        if player.timeControlStatus == .playing, let cut = cut(at: t) {
+            if cut.end >= trimEnd - 0.05 { player.pause() } else {
+                player.seek(to: time(cut.end), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        }
+    }
+
+    // MARK: Sound
+
+    private func addSoundControls() {
+        soundControls = sounds.map { channel in
+            let control = SoundControl(channel, level: levels[channel.id] ?? SoundLevel()) { [weak self] level in
+                self?.levels[channel.id] = level
+                self?.applySound()
+            }
+            addSubview(control)
+            return control
+        }
+    }
+
+    /// Plays the separate tracks instead of the mix.
+    private func chooseSoundTracks() {
+        for track in player.currentItem?.tracks ?? [] where track.assetTrack?.mediaType == .audio {
+            let isSeparate = sounds.contains { $0.track.trackID == track.assetTrack?.trackID }
+            if track.isEnabled != isSeparate { track.isEnabled = isSeparate }
+        }
+    }
+
+    /// By volume, because switching a track off while playing makes the others skip.
+    private func applySound() {
+        guard let item = player.currentItem, !sounds.isEmpty else { return }
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = sounds.map { channel in
+            let parameters = AVMutableAudioMixInputParameters(track: channel.track)
+            let level = levels[channel.id] ?? SoundLevel()
+            parameters.setVolume(level.isOn ? Float(level.volume) : 0, at: .zero)
+            return parameters
+        }
+        item.audioMix = mix
+    }
+
+    // MARK: Cuts
+
+    private func cut(at t: Double) -> VideoCut? { cuts.first { $0.start <= t && t < $0.end } }
+
+    /// Cuts out a part from the playhead on, or puts back the part the playhead is in.
+    private func toggleCut() {
+        guard asset != nil, !isSaving else { return }
+        let now = timeline.playhead
+        if let current = cut(at: now) {
+            cuts.removeAll { $0 == current }
+        } else {
+            let next = cuts.map(\.start).filter { $0 > now }.min() ?? duration
+            // At the very end the part before the playhead is meant.
+            let end = min(now + Self.newCutDuration, next)
+            let new = end - now >= TimelineView.minimumDuration ? VideoCut(start: now, end: end)
+                : VideoCut(start: max(0, end - Self.newCutDuration), end: end)
+            guard !VideoCut.kept(from: trimStart, to: trimEnd, cuts: cuts + [new]).isEmpty else { return NSSound.beep() }
+            cuts.append(new)
+        }
+        timeline.cuts = cuts
+        updateCutButton()
+    }
+
+    private func cutsChanged(_ changed: [VideoCut], edge: Double, final: Bool) {
+        cuts = changed
+        seek(to: edge, final: final)
+    }
+
+    private func updateCutButton() {
+        let isInside = cut(at: timeline.playhead) != nil
+        let tip = isInside ? "Put this part back (K)" : "Cut out a part (K), then drag its red edges"
+        guard cutButton.toolTip != tip else { return }
+        cutButton.toolTip = tip
+        cutButton.image = NSImage(systemSymbolName: isInside ? "arrow.uturn.backward" : "scissors", accessibilityDescription: tip)
     }
 
     private func updatePlayButton() {
@@ -452,14 +579,18 @@ final class VideoEditorView: NSView, OverlayHost {
     func finish(_ overlay: OverlayView, save: Bool, copy: Bool) {
         guard !isSaving, let asset, let renderer else { return }
         player.pause()
+        guard !VideoCut.kept(from: trimStart, to: trimEnd, cuts: cuts).isEmpty else {
+            hintLabel.stringValue = "Nothing is left of the video. Put a part back first."
+            return
+        }
         isSaving = true
         spinner.startAnimation(nil)
         hintLabel.stringValue = "Saving…"
-        let range = CMTimeRange(start: time(trimStart), end: time(trimEnd))
+        let ranges = VideoCut.kept(from: trimStart, to: trimEnd, cuts: cuts).map { CMTimeRange(start: time($0.start), end: time($0.end)) }
         let screen = window?.screen?.visibleFrame
         Task { @MainActor in
             do {
-                try await writeEdit(asset: asset, renderer: renderer, range: range)
+                try await writeEdit(asset: asset, renderer: renderer, ranges: ranges)
                 if copy {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.writeObjects([url as NSURL])
@@ -475,7 +606,7 @@ final class VideoEditorView: NSView, OverlayHost {
     }
 
     @MainActor
-    private func writeEdit(asset: AVAsset, renderer: VideoAnnotationRenderer, range: CMTimeRange) async throws {
+    private func writeEdit(asset: AVAsset, renderer: VideoAnnotationRenderer, ranges: [CMTimeRange]) async throws {
         let root = url.deletingLastPathComponent()
         let name = url.deletingPathExtension().lastPathComponent
         let temp = root.appendingPathComponent(".\(name).edit.mp4")
@@ -483,7 +614,7 @@ final class VideoEditorView: NSView, OverlayHost {
         defer { try? FileManager.default.removeItem(at: temp) }
 
         let settings = AppSettings.shared
-        try await Self.export(asset, to: temp, range: range, renderer: renderer, codec: settings.videoCodec,
+        try await Self.export(asset, to: temp, ranges: ranges, sound: levels, renderer: renderer, codec: settings.videoCodec,
                               quality: settings.videoQuality, frameRate: Int(frameRate.rounded()))
 
         // The first save moves the original recording into Projects/, so every later edit starts from it.
@@ -497,7 +628,9 @@ final class VideoEditorView: NSView, OverlayHost {
         }
 
         let file = VideoProjectFile(createdAt: project?.createdAt ?? Date(), video: url.lastPathComponent, source: source,
-                                    scale: scale, canvasSize: canvasSize, trimStart: trimStart, trimEnd: trimEnd, annotations: annotations)
+                                    scale: scale, canvasSize: canvasSize, trimStart: trimStart, trimEnd: trimEnd,
+                                    cuts: cuts.isEmpty ? nil : cuts,
+                                    sound: levels.values.allSatisfy { $0 == SoundLevel() } ? nil : levels, annotations: annotations)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -506,20 +639,11 @@ final class VideoEditorView: NSView, OverlayHost {
         Transcoder.shared.enqueue(url)
     }
 
-    /// Renders the trimmed range with its annotations and encodes it like a new recording.
-    private static func export(_ asset: AVAsset, to output: URL, range: CMTimeRange, renderer: VideoAnnotationRenderer,
-                               codec: VideoCodec, quality: Double, frameRate: Int) async throws {
+    /// Renders the kept ranges with their annotations, one after another, and encodes them like a new recording.
+    static func export(_ asset: AVAsset, to output: URL, ranges: [CMTimeRange], sound levels: [String: SoundLevel] = [:], renderer: VideoAnnotationRenderer,
+                       codec: VideoCodec, quality: Double, frameRate: Int) async throws {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw CocoaError(.fileReadCorruptFile) }
         let composition = try await renderer.composition(for: asset)
-        let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = range
-        let frames = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        ])
-        frames.videoComposition = composition
-        frames.alwaysCopiesSampleData = false
-        reader.add(frames)
-
         let size = composition.renderSize
         let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: codec.outputSettings(
@@ -528,22 +652,169 @@ final class VideoEditorView: NSView, OverlayHost {
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }
         writer.add(input)
-        guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
+        let sound = try await SoundExporter(asset: asset, levels: levels, ranges: ranges, writer: writer)
         guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
         writer.startSession(atSourceTime: .zero)
+        sound?.start()
 
-        while let sample = frames.copyNextSampleBuffer() {
-            guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
-            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
-            guard adaptor.append(pixels, withPresentationTime: sample.presentationTimeStamp - range.start) else {
-                throw writer.error ?? CocoaError(.fileWriteUnknown)
+        var position = CMTime.zero
+        for range in ranges {
+            let reader = try AVAssetReader(asset: asset)
+            reader.timeRange = range
+            let frames = AVAssetReaderVideoCompositionOutput(videoTracks: [track], videoSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            ])
+            frames.videoComposition = composition
+            frames.alwaysCopiesSampleData = false
+            reader.add(frames)
+            guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
+            while let sample = frames.copyNextSampleBuffer() {
+                guard let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
+                while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                    try await Task.sleep(nanoseconds: 2_000_000)
+                }
+                guard adaptor.append(pixels, withPresentationTime: position + (sample.presentationTimeStamp - range.start)) else {
+                    throw writer.error ?? CocoaError(.fileWriteUnknown)
+                }
             }
+            guard reader.status == .completed else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+            position = position + range.duration
         }
-        guard reader.status == .completed else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
         input.markAsFinished()
-        writer.endSession(atSourceTime: range.duration)
+        try await sound?.finish()
+        writer.endSession(atSourceTime: position)
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+    }
+}
+
+/// Writes the sounds that are on, in the kept ranges and mixed to one track, while the picture is being exported.
+private final class SoundExporter: @unchecked Sendable {
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderAudioMixOutput
+    private let input: AVAssetWriterInput
+    private let writer: AVAssetWriter
+    private var writing: Task<Void, Error>?
+
+    /// nil when nothing can be heard: the video then has no sound track. Create before the writer starts.
+    init?(asset: AVAsset, levels: [String: SoundLevel], ranges: [CMTimeRange], writer: AVAssetWriter) async throws {
+        let joined = AVMutableComposition()
+        let mix = AVMutableAudioMix()
+        var tracks: [AVMutableCompositionTrack] = []
+        for channel in try await SoundChannel.load(from: asset) {
+            let level = levels[channel.id] ?? SoundLevel()
+            guard level.isAudible, let track = joined.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+            let available = try await channel.track.load(.timeRange)
+            var position = CMTime.zero
+            for range in ranges {
+                // Sound that ends before the picture leaves a gap instead of moving what follows.
+                let part = range.intersection(available)
+                if part.duration > .zero { try track.insertTimeRange(part, of: channel.track, at: position + (part.start - range.start)) }
+                position = position + range.duration
+            }
+            let parameters = AVMutableAudioMixInputParameters(track: track)
+            parameters.setVolume(Float(level.volume), at: .zero)
+            mix.inputParameters.append(parameters)
+            tracks.append(track)
+        }
+        guard tracks.contains(where: { !$0.segments.isEmpty }) else { return nil }
+        self.writer = writer
+        reader = try AVAssetReader(asset: joined)
+        output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: AudioMixer.sampleRate, AVNumberOfChannelsKey: AudioMixer.channels,
+            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
+        ])
+        output.audioMix = mix
+        reader.add(output)
+        input = AVAssetWriterInput(mediaType: .audio, outputSettings: AudioSamples.encoderSettings)
+        guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }
+        writer.add(input)
+    }
+
+    func start() {
+        writing = Task.detached(priority: .userInitiated) { [self] in
+            defer { input.markAsFinished() }
+            guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
+            while let sample = output.copyNextSampleBuffer() {
+                while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                    try await Task.sleep(nanoseconds: 2_000_000)
+                }
+                guard input.append(sample) else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+            }
+            guard reader.status == .completed else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+        }
+    }
+
+    func finish() async throws { try await writing?.value }
+}
+
+// MARK: - Sound
+
+/// Turns one sound of the video on and off, with a slider for its volume.
+final class SoundControl: NSView {
+    static let width: CGFloat = 114
+
+    private let channel: SoundChannel
+    private var level: SoundLevel
+    private let onChange: (SoundLevel) -> Void
+    private let button = NSButton()
+    private let slider = NSSlider()
+
+    init(_ channel: SoundChannel, level: SoundLevel, onChange: @escaping (SoundLevel) -> Void) {
+        self.channel = channel
+        self.level = level
+        self.onChange = onChange
+        super.init(frame: .zero)
+        button.identifier = NSUserInterfaceItemIdentifier("ssnap-video-sound-\(channel.id)")
+        button.bezelStyle = .texturedRounded
+        button.onClick { [weak self] in self?.toggle() }
+        slider.identifier = NSUserInterfaceItemIdentifier("ssnap-video-volume-\(channel.id)")
+        slider.minValue = 0
+        slider.maxValue = 1
+        slider.controlSize = .small
+        slider.doubleValue = level.volume
+        slider.toolTip = "\(channel.title): volume"
+        slider.setAccessibilityLabel("\(channel.title) volume")
+        slider.target = self
+        slider.action = #selector(volumeChanged)
+        addSubview(button)
+        addSubview(slider)
+        refresh()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func layout() {
+        super.layout()
+        button.frame = CGRect(x: 0, y: 0, width: 40, height: bounds.height)
+        slider.frame = CGRect(x: 46, y: (bounds.height - 18) / 2, width: bounds.width - 46, height: 18)
+    }
+
+    func toggle() {
+        level.isOn.toggle()
+        // On again at volume 0 would still be silent.
+        if level.isOn, level.volume == 0 { level.volume = 1 }
+        refresh()
+        onChange(level)
+    }
+
+    @objc private func volumeChanged() {
+        level.volume = slider.doubleValue
+        level.isOn = level.volume > 0
+        refresh()
+        onChange(level)
+    }
+
+    private func refresh() {
+        let isOn = level.isAudible
+        let symbol = channel.source == .microphone ? (isOn ? "mic.fill" : "mic.slash.fill") : (isOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
+        let tip = "\(channel.title): \(isOn ? "on" : "off, left out of the saved video")"
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+        button.contentTintColor = isOn ? nil : .systemRed
+        button.toolTip = tip
+        slider.doubleValue = level.isOn ? level.volume : 0
     }
 }
 
@@ -554,11 +825,19 @@ final class TimelineView: NSView {
     var onSeek: ((Double, Bool) -> Void)?
     var onSelect: ((UUID?) -> Void)?
     var onTimingChanged: (([TimedAnnotation]) -> Void)?
+    /// All cuts, the edge being dragged, final.
+    var onCutsChanged: (([VideoCut], Double, Bool) -> Void)?
     /// start, end, the edge being dragged, final.
     var onTrimChanged: ((Double, Double, Double, Bool) -> Void)?
 
     var playhead = 0.0 { didSet { needsDisplay = true } }
     var annotations: [TimedAnnotation] = [] { didSet { needsDisplay = true } }
+    var cuts: [VideoCut] = [] {
+        didSet {
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     var selectedID: UUID? { didSet { needsDisplay = true } }
 
     private var duration = 1.0
@@ -569,6 +848,7 @@ final class TimelineView: NSView {
     private enum Drag {
         case none, scrub
         case trimStart, trimEnd
+        case cutStart(Int), cutEnd(Int)
         case move(UUID, grabOffset: Double)
         case resizeStart(UUID), resizeEnd(UUID)
     }
@@ -580,15 +860,16 @@ final class TimelineView: NSView {
     private let laneHeight: CGFloat = 18
     private let laneGap: CGFloat = 4
     private let laneCount = 3
-    private let minimumDuration = 0.2
+    static let minimumDuration = 0.2
     private static let thumbnailCount = 24
 
     override var isFlipped: Bool { true }
 
-    func configure(duration: Double, trimStart: Double, trimEnd: Double, annotations: [TimedAnnotation]) {
+    func configure(duration: Double, trimStart: Double, trimEnd: Double, cuts: [VideoCut], annotations: [TimedAnnotation]) {
         self.duration = max(duration, 0.1)
         self.trimStart = trimStart
         self.trimEnd = trimEnd
+        self.cuts = cuts
         self.annotations = annotations
     }
 
@@ -639,6 +920,10 @@ final class TimelineView: NSView {
                 drag = .trimStart
             } else if abs(p.x - x(trimEnd)) <= 6 {
                 drag = .trimEnd
+            } else if let i = cuts.firstIndex(where: { abs(p.x - x($0.start)) <= 6 }) {
+                drag = .cutStart(i)
+            } else if let i = cuts.firstIndex(where: { abs(p.x - x($0.end)) <= 6 }) {
+                drag = .cutEnd(i)
             } else {
                 drag = .scrub
                 onSeek?(t(p.x), false)
@@ -669,11 +954,20 @@ final class TimelineView: NSView {
         case .scrub:
             onSeek?(time, false)
         case .trimStart:
-            trimStart = min(time, trimEnd - minimumDuration)
+            trimStart = min(time, trimEnd - Self.minimumDuration)
             onTrimChanged?(trimStart, trimEnd, trimStart, false)
         case .trimEnd:
-            trimEnd = max(time, trimStart + minimumDuration)
+            trimEnd = max(time, trimStart + Self.minimumDuration)
             onTrimChanged?(trimStart, trimEnd, trimEnd, false)
+        case .cutStart(let i):
+            // Up to the cut before it.
+            let limit = cuts.map(\.end).filter { $0 <= cuts[i].start }.max() ?? 0
+            cuts[i].start = min(max(time, limit), cuts[i].end - Self.minimumDuration)
+            onCutsChanged?(cuts, cuts[i].start, false)
+        case .cutEnd(let i):
+            let limit = cuts.map(\.start).filter { $0 >= cuts[i].end }.min() ?? duration
+            cuts[i].end = max(min(time, limit), cuts[i].start + Self.minimumDuration)
+            onCutsChanged?(cuts, cuts[i].end, false)
         case .move(let id, let offset):
             update(id) { a in
                 let length = a.end - a.start
@@ -681,9 +975,9 @@ final class TimelineView: NSView {
                 a.end = a.start + length
             }
         case .resizeStart(let id):
-            update(id) { $0.start = min(time, $0.end - minimumDuration) }
+            update(id) { $0.start = min(time, $0.end - Self.minimumDuration) }
         case .resizeEnd(let id):
-            update(id) { $0.end = max(time, $0.start + minimumDuration) }
+            update(id) { $0.end = max(time, $0.start + Self.minimumDuration) }
         }
         needsDisplay = true
     }
@@ -697,6 +991,10 @@ final class TimelineView: NSView {
             onTrimChanged?(trimStart, trimEnd, trimStart, true)
         case .trimEnd:
             onTrimChanged?(trimStart, trimEnd, trimEnd, true)
+        case .cutStart(let i):
+            onCutsChanged?(cuts, cuts[i].start, true)
+        case .cutEnd(let i):
+            onCutsChanged?(cuts, cuts[i].end, true)
         case .move, .resizeStart, .resizeEnd:
             onTimingChanged?(annotations)
         case .none:
@@ -706,8 +1004,9 @@ final class TimelineView: NSView {
     }
 
     override func resetCursorRects() {
-        addCursorRect(CGRect(x: x(trimStart) - 6, y: strip.minY, width: 12, height: strip.height), cursor: .resizeLeftRight)
-        addCursorRect(CGRect(x: x(trimEnd) - 6, y: strip.minY, width: 12, height: strip.height), cursor: .resizeLeftRight)
+        for edge in [trimStart, trimEnd] + cuts.flatMap({ [$0.start, $0.end] }) {
+            addCursorRect(CGRect(x: x(edge) - 6, y: strip.minY, width: 12, height: strip.height), cursor: .resizeLeftRight)
+        }
     }
 
     private func update(_ id: UUID, _ change: (inout TimedAnnotation) -> Void) {
@@ -745,6 +1044,15 @@ final class TimelineView: NSView {
         NSColor.black.withAlphaComponent(0.6).setFill()
         CGRect(x: strip.minX, y: strip.minY, width: x(trimStart) - strip.minX, height: strip.height).fill()
         CGRect(x: x(trimEnd), y: strip.minY, width: strip.maxX - x(trimEnd), height: strip.height).fill()
+        for cut in cuts {
+            let part = CGRect(x: x(cut.start), y: strip.minY, width: x(cut.end) - x(cut.start), height: strip.height)
+            NSColor.black.withAlphaComponent(0.6).setFill()
+            part.fill()
+            NSColor.systemRed.withAlphaComponent(0.35).setFill()
+            part.fill()
+            NSColor.systemRed.setFill()
+            for edge in [part.minX, part.maxX] { CGRect(x: edge - 2, y: strip.minY, width: 4, height: strip.height).fill() }
+        }
         NSGraphicsContext.restoreGraphicsState()
 
         let kept = CGRect(x: x(trimStart), y: strip.minY, width: x(trimEnd) - x(trimStart), height: strip.height)

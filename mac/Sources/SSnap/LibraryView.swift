@@ -22,6 +22,8 @@ struct VideoInfo {
     var duration: Double
     var size: CGSize?
     var codec: String
+    /// Whether SSnap can compress it at all, not whether it already did.
+    var isCompressible = false
 }
 
 enum LibraryFilter: String, CaseIterable, Identifiable {
@@ -60,11 +62,13 @@ final class LibraryStore: ObservableObject {
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "avif", "webp", "gif"]
     static let videoExtensions: Set<String> = ["mp4", "mov"]
 
-    @Published private(set) var items: [LibraryItem] = []
+    @Published private(set) var items: [LibraryItem] = [] { didSet { updateVisibleItems() } }
     @Published private(set) var thumbnails: [String: NSImage] = [:]
     @Published private(set) var videoInfo: [String: VideoInfo] = [:]
-    @Published var search = ""
-    @Published var filter = LibraryFilter.all
+    @Published var search = "" { didSet { updateVisibleItems() } }
+    @Published var filter = LibraryFilter.all { didSet { updateVisibleItems() } }
+    /// Captures that match the filter and the search, newest first.
+    @Published private(set) var visibleItems: [LibraryItem] = []
     @Published var hovered: URL?
     @Published var hoveredAction: String?
     @Published private(set) var copied: URL?
@@ -82,11 +86,31 @@ final class LibraryStore: ObservableObject {
         Transcoder.shared.objectWillChange.merge(with: GIFExporter.shared.objectWillChange)
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // Screenshots that were just read may match the search now.
+        TextIndex.shared.$texts
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in if self?.query.isEmpty == false { self?.updateVisibleItems() } }
+            .store(in: &cancellables)
+        AppSettings.shared.$searchText.dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.reload() }
+            .store(in: &cancellables)
     }
 
-    var visibleItems: [LibraryItem] {
-        let query = search.trimmingCharacters(in: .whitespaces)
-        return items.filter { filter.includes($0) && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)) }
+    private var query: String { search.trimmingCharacters(in: .whitespaces) }
+
+    private func updateVisibleItems() {
+        let query = query
+        visibleItems = items.filter { item in
+            filter.includes(item) && (query.isEmpty || item.title.localizedStandardContains(query)
+                || TextIndex.shared.text(for: item)?.localizedStandardContains(query) == true)
+        }
+    }
+
+    /// Where the search matched the text in a screenshot, unless its name matches too.
+    func textMatch(in item: LibraryItem) -> String? {
+        guard !query.isEmpty, !item.title.localizedStandardContains(query) else { return nil }
+        return TextIndex.shared.text(for: item).flatMap { TextIndex.snippet(of: query, in: $0) }
     }
 
     /// Visible captures by day, newest first.
@@ -103,13 +127,47 @@ final class LibraryStore: ObservableObject {
 
     func progress(for item: LibraryItem) -> Double? { Transcoder.shared.progress[item.url] }
     func gifProgress(for item: LibraryItem) -> Double? { GIFExporter.shared.progress[item.url] }
+    /// Being compressed, or next because the user asked for it.
+    func isCompressing(_ item: LibraryItem) -> Bool { progress(for: item) != nil || Transcoder.shared.requested.contains(item.url) }
+    func canCompress(_ item: LibraryItem) -> Bool {
+        if item.isVideo { return videoInfo[item.cacheKey]?.isCompressible == true && !Transcoder.isCompressed(item.url) }
+        return Transcoder.canCompressImage(item.url)
+    }
+    var canCompressAny: Bool { visibleItems.contains { !isRecording($0) && canCompress($0) } }
+
+    /// Compresses all captures the list shows now, also those whose rows weren't loaded yet.
+    func compressAll() {
+        let items = visibleItems.filter { !isRecording($0) }
+        Task { @MainActor in
+            var urls: [URL] = []
+            for item in items {
+                if item.isVideo, videoInfo[item.cacheKey] == nil {
+                    guard !Transcoder.isCompressed(item.url), await Transcoder.hasCompressibleTracks(item.url) else { continue }
+                } else {
+                    guard canCompress(item) else { continue }
+                }
+                urls.append(item.url)
+            }
+            Transcoder.shared.compress(urls)
+        }
+    }
+
     func isRecording(_ item: LibraryItem) -> Bool { ScreenRecorder.current?.url == item.url }
 
+    /// Rows load their own details when they appear; these are ready before that.
+    private static let preloadedCount = 200
+
     func reload() {
+        items = Self.list(AppSettings.shared.saveDirectory)
+        items.prefix(Self.preloadedCount).forEach(loadDetails)
+        TextIndex.shared.update(items.filter { !isRecording($0) }, isEnabled: AppSettings.shared.searchText)
+    }
+
+    /// Screenshots, videos and GIFs in a folder, newest first.
+    static func list(_ folder: URL) -> [LibraryItem] {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
-        let urls = (try? FileManager.default.contentsOfDirectory(at: AppSettings.shared.saveDirectory, includingPropertiesForKeys: keys,
-                                                                 options: [.skipsHiddenFiles])) ?? []
-        items = urls.compactMap { url -> LibraryItem? in
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        return urls.compactMap { url -> LibraryItem? in
             let ext = url.pathExtension.lowercased()
             let isVideo = Self.videoExtensions.contains(ext)
             guard isVideo || Self.imageExtensions.contains(ext),
@@ -117,12 +175,9 @@ final class LibraryStore: ObservableObject {
             return LibraryItem(url: url, date: values.contentModificationDate ?? .distantPast, size: values.fileSize ?? 0, isVideo: isVideo)
         }
         .sorted { $0.date > $1.date }
-        .prefix(200)
-        .map { $0 }
-        items.forEach(loadDetails)
     }
 
-    private func loadDetails(_ item: LibraryItem) {
+    func loadDetails(_ item: LibraryItem) {
         let key = item.cacheKey
         guard thumbnails[key] == nil, !loading.contains(key), !isRecording(item) else { return }
         loading.insert(key)
@@ -145,9 +200,10 @@ final class LibraryStore: ObservableObject {
             case kCMVideoCodecType_H264: codec = "H.264"
             default: codec = item.url.pathExtension.uppercased()
             }
+            let isCompressible = await Transcoder.hasCompressibleTracks(item.url)
             let dimensions = CMVideoFormatDescriptionGetDimensions(format)
             self?.videoInfo[key] = VideoInfo(duration: duration.seconds, size: CGSize(width: Int(dimensions.width), height: Int(dimensions.height)),
-                                             codec: codec)
+                                             codec: codec, isCompressible: isCompressible)
         }
     }
 
@@ -214,14 +270,18 @@ final class LibraryStore: ObservableObject {
     func delete(_ item: LibraryItem) {
         QuickPreview.shared.rowExited(item)
         Transcoder.shared.interrupt(item.url)
-        let projects = item.url.deletingLastPathComponent().appendingPathComponent("Projects", isDirectory: true)
-        let name = item.title
-        let related = ["\(name).json", "\(name)-source.png", "\(name)-source.webp", "\(name).video.json", "\(name)-source.mp4", "\(name)-source.mov"]
-            .map { projects.appendingPathComponent($0) }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-        NSWorkspace.shared.recycle([item.url] + related) { [weak self] _, _ in
+        NSWorkspace.shared.recycle([item.url] + Self.projectFiles(of: item.url)) { [weak self] _, _ in
             DispatchQueue.main.async { self?.reload() }
         }
+    }
+
+    /// The editable project of a capture and the original it keeps.
+    static func projectFiles(of url: URL) -> [URL] {
+        let projects = url.deletingLastPathComponent().appendingPathComponent("Projects", isDirectory: true)
+        let name = url.deletingPathExtension().lastPathComponent
+        return ["\(name).json", "\(name)-source.png", "\(name)-source.webp", "\(name).video.json", "\(name)-source.mp4", "\(name)-source.mov"]
+            .map { projects.appendingPathComponent($0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 }
 
@@ -256,7 +316,7 @@ struct LibraryView: View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search captures", text: $store.search)
+                TextField(settings.searchText ? "Search names and text" : "Search captures", text: $store.search)
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("ssnap-library-search")
                 if !store.search.isEmpty {
@@ -268,6 +328,7 @@ struct LibraryView: View {
             .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
 
+            DelayMenu(selection: $settings.captureDelay)
             HeaderButton(symbol: "folder", help: "Open captures folder", id: "ssnap-library-folder") { perform(.openFolder) }
             HeaderButton(symbol: "gearshape", help: "Settings… (⌘,)", id: "ssnap-library-settings") { perform(.settings) }
         }
@@ -368,6 +429,7 @@ struct LibraryView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Spacer()
+            compressAllButton
             Text("v\(Updater.currentVersion)")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
@@ -378,8 +440,29 @@ struct LibraryView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("ssnap-library-quit")
         }
+        .lineLimit(1)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
+    }
+
+    @ViewBuilder
+    private var compressAllButton: some View {
+        let left = Transcoder.shared.requested.count
+        if left > 0 {
+            Button { Transcoder.shared.cancelRequested() } label: { Label("Stop, \(left) left", systemImage: "stop.fill").monospacedDigit() }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+                .help("Stop compressing. Captures that are done stay compressed.")
+                .accessibilityIdentifier("ssnap-library-stop-compress-all")
+                .padding(.trailing, 6)
+        } else if store.canCompressAny {
+            Button { store.compressAll() } label: { Label("Compress All", systemImage: "arrow.down.right.and.arrow.up.left") }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Replace all captures in this list with smaller files")
+                .accessibilityIdentifier("ssnap-library-compress-all")
+                .padding(.trailing, 6)
+        }
     }
 }
 
@@ -414,6 +497,36 @@ private struct UpdateBanner: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
         .accessibilityIdentifier("ssnap-library-update-banner")
+    }
+}
+
+/// Delay before screenshots, to open a menu or show a tooltip first.
+private struct DelayMenu: View {
+    @Binding var selection: CaptureDelay
+
+    var body: some View {
+        Menu {
+            Picker("Delay before screenshots", selection: $selection) {
+                ForEach(CaptureDelay.allCases) { Text($0 == .off ? "No delay" : $0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "timer").font(.system(size: 14, weight: .medium))
+                if selection != .off { Text("\(selection.rawValue)").font(.system(size: 12, weight: .semibold)).monospacedDigit() }
+            }
+            .foregroundStyle(selection == .off ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.tint))
+            .frame(minWidth: 30, minHeight: 30)
+            .padding(.horizontal, selection == .off ? 0 : 6)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Delay before screenshots")
+        .accessibilityLabel("Delay before screenshots")
+        .accessibilityIdentifier("ssnap-library-delay")
     }
 }
 
@@ -483,7 +596,8 @@ private struct LibraryRow: View {
 
     /// AV1 on a Mac without an AV1 decoder can only be copied or moved.
     private var isPlayable: Bool { AV1Support.isPlayable || store.videoInfo[item.cacheKey]?.codec != "AV1" }
-    private var buttonCount: CGFloat { item.isGIF || !isPlayable ? 3 : 4 }
+    private var buttonCount: CGFloat { (item.isGIF || !isPlayable ? 3 : 4) + (showsCompress ? 1 : 0) }
+    private var showsCompress: Bool { store.isCompressing(item) || store.canCompress(item) }
     private var showsActions: Bool { isHovered && !store.isRecording(item) }
 
     // Hovering must never change the layout: the height is fixed and the buttons lie on top of the text, which fades out under them.
@@ -518,6 +632,11 @@ private struct LibraryRow: View {
                     } else if !item.isGIF {
                         RowButton(symbol: "text.viewfinder", help: "Copy Text", id: "ssnap-library-row-text") { TextRecognizer.copyText(from: item.url) }
                     }
+                    if store.isCompressing(item) {
+                        RowButton(symbol: "stop.fill", help: "Stop compressing", id: "ssnap-library-row-stop-compress") { Transcoder.shared.cancel(item.url) }
+                    } else if showsCompress {
+                        RowButton(symbol: "arrow.down.right.and.arrow.up.left", help: "Compress", id: "ssnap-library-row-compress") { Transcoder.shared.compress(item.url) }
+                    }
                     RowButton(symbol: "folder", help: "Show in Finder", id: "ssnap-library-row-reveal") { store.reveal(item) }
                     RowButton(symbol: "trash", help: "Move to Trash", id: "ssnap-library-row-delete", destructive: true) { store.delete(item) }
                 }
@@ -536,6 +655,7 @@ private struct LibraryRow: View {
             }
         }
         .onTapGesture { store.open(item) }
+        .onAppear { store.loadDetails(item) }
         .onDrag {
             QuickPreview.shared.close()
             guard !store.isRecording(item) else { return NSItemProvider() }
@@ -551,6 +671,15 @@ private struct LibraryRow: View {
                 if isPlayable { Button("Save as GIF") { GIFExporter.shared.export(item.url) } }
             } else if !item.isGIF {
                 Button("Copy Text") { TextRecognizer.copyText(from: item.url) }
+                Button("Pin Above Other Windows") {
+                    store.willOpen?()
+                    PinnedScreenshot.pin(item.url)
+                }
+            }
+            if store.isCompressing(item) {
+                Button("Stop Compressing") { Transcoder.shared.cancel(item.url) }
+            } else if !store.isRecording(item), store.canCompress(item) {
+                Button("Compress") { Transcoder.shared.compress(item.url) }
             }
             Button("Show in Finder") { store.reveal(item) }
             Divider()
@@ -576,8 +705,13 @@ private struct LibraryRow: View {
             thumbnailImage
         }
         .frame(width: 72, height: 46)
+        .overlay {
+            if store.isCompressing(item) {
+                ThumbnailProgress(value: store.progress(for: item), isPaused: Transcoder.shared.isPaused, showsPercent: item.isVideo)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
-            if item.isVideo {
+            if item.isVideo, !store.isCompressing(item) {
                 HStack(spacing: 3) {
                     Image(systemName: "play.fill").font(.system(size: 6.5, weight: .bold))
                     if let info = store.videoInfo[item.cacheKey] {
@@ -611,15 +745,10 @@ private struct LibraryRow: View {
                 RowProgress(value: progress)
                 Text(progress > 0 ? "Making GIF…" : "Waiting to make GIF").font(.caption).foregroundStyle(.secondary)
             }
-        } else if let progress = store.progress(for: item) {
-            VStack(alignment: .leading, spacing: 3) {
-                RowProgress(value: progress)
-                Text(Transcoder.shared.isPaused ? "Compression paused while you work" : progress > 0 ? "Compressing… \(Int(progress * 100))%" : "Compressing…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        } else if store.progress(for: item) != nil, Transcoder.shared.isPaused {
+            Text("Compression paused while you work").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
         } else {
-            Text(details)
+            Text(store.textMatch(in: item) ?? details)
                 .font(.system(size: 11))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -639,6 +768,50 @@ private struct LibraryRow: View {
     private static func duration(_ seconds: Double) -> String {
         let s = Int(seconds.rounded())
         return s < 3600 ? String(format: "%d:%02d", s / 60, s % 60) : String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+    }
+}
+
+/// Compression progress over the whole thumbnail: it fills from left to right, with the percentage on top.
+struct ThumbnailProgress: View {
+    /// nil while the file waits for its turn.
+    let value: Double?
+    let isPaused: Bool
+    /// Screenshots take a few seconds and report no progress on the way.
+    let showsPercent: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.5)
+                if showsPercent, let value {
+                    Rectangle().fill(.tint).opacity(isPaused ? 0.4 : 0.8)
+                        .frame(width: geometry.size.width * min(1, max(0, value)))
+                        .animation(.linear(duration: 0.3), value: value)
+                }
+                label
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.6), radius: 1.5, y: 0.5)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(isPaused ? "Compression paused" : value == nil ? "Waiting to compress" : "Compressing")
+        .accessibilityValue(showsPercent ? value.map { "\(Int($0 * 100))%" } ?? "" : "")
+        .accessibilityIdentifier("ssnap-library-row-progress")
+    }
+
+    @ViewBuilder
+    private var label: some View {
+        if let value, showsPercent {
+            HStack(spacing: 3) {
+                if isPaused { Image(systemName: "pause.fill").font(.system(size: 9, weight: .bold)) }
+                Text("\(Int(value * 100))%").font(.system(size: 15, weight: .bold)).monospacedDigit()
+            }
+        } else if isPaused || value == nil {
+            Image(systemName: isPaused ? "pause.fill" : "clock").font(.system(size: 14, weight: .semibold))
+        } else {
+            ProgressView().controlSize(.small).environment(\.colorScheme, .dark)
+        }
     }
 }
 

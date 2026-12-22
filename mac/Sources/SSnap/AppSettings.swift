@@ -142,12 +142,16 @@ struct RecordingOptions {
     var quality: Double
     var frameRate: Int
     var resolution: VideoResolution
+    var systemAudio: Bool
+    /// A device ID, or one of the special values in `MicrophoneCapture`.
+    var microphone: String
 
     static let frameRates = [15, 24, 30, 60]
 
     static var defaults: RecordingOptions {
         let s = AppSettings.shared
-        return RecordingOptions(codec: s.videoCodec, quality: s.videoQuality, frameRate: s.videoFrameRate, resolution: s.videoResolution)
+        return RecordingOptions(codec: s.videoCodec, quality: s.videoQuality, frameRate: s.videoFrameRate, resolution: s.videoResolution,
+                                systemAudio: s.recordSystemAudio, microphone: s.microphone)
     }
 }
 
@@ -235,6 +239,43 @@ enum AfterCapture: String, CaseIterable, Identifiable {
     }
 }
 
+/// Time to open a menu or get ready before a capture, in seconds.
+enum CaptureDelay: Int, CaseIterable, Identifiable {
+    case off = 0, three = 3, five = 5, ten = 10
+    var id: Int { rawValue }
+    var title: String { self == .off ? "Off" : "\(rawValue) seconds" }
+}
+
+/// How long captures are kept before they move to the Trash, in days.
+enum CleanupAge: Int, CaseIterable, Identifiable {
+    case never = 0, week = 7, month = 30, quarter = 90, year = 365
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .never: "Never"
+        case .week: "After a week"
+        case .month: "After 30 days"
+        case .quarter: "After 90 days"
+        case .year: "After a year"
+        }
+    }
+}
+
+/// Largest size of all captures together, in GB.
+enum CleanupSize: Int, CaseIterable, Identifiable {
+    case unlimited = 0, gb1 = 1, gb5 = 5, gb10 = 10, gb25 = 25, gb50 = 50
+    var id: Int { rawValue }
+    var title: String { self == .unlimited ? "No limit" : "\(rawValue) GB" }
+    var bytes: Int? { self == .unlimited ? nil : rawValue * 1_000_000_000 }
+}
+
+/// An area of a screen, remembered to capture it again.
+struct CaptureArea: Codable, Equatable {
+    var display: UInt32
+    /// In the screen's local point space (origin bottom-left).
+    var rect: CGRect
+}
+
 enum RetinaScaling: String, CaseIterable, Identifiable {
     case original, downscale
     var id: String { rawValue }
@@ -274,6 +315,14 @@ final class AppSettings: ObservableObject {
     @Published var compressCaptures: Bool { didSet { defaults.set(compressCaptures, forKey: "compressCaptures") } }
     @Published var optimizeWhenIdle: Bool { didSet { defaults.set(optimizeWhenIdle, forKey: "optimizeWhenIdle") } }
     @Published var showRecordingBar: Bool { didSet { defaults.set(showRecordingBar, forKey: "showRecordingBar") } }
+    @Published var recordSystemAudio: Bool { didSet { defaults.set(recordSystemAudio, forKey: "recordSystemAudio") } }
+    /// See `RecordingOptions.microphone`.
+    @Published var microphone: String { didSet { defaults.set(microphone, forKey: "microphone") } }
+    @Published var recordingCountdown: CaptureDelay { didSet { defaults.set(recordingCountdown.rawValue, forKey: "recordingCountdown") } }
+    @Published var captureDelay: CaptureDelay { didSet { defaults.set(captureDelay.rawValue, forKey: "captureDelay") } }
+    @Published var searchText: Bool { didSet { defaults.set(searchText, forKey: "searchText") } }
+    @Published var cleanupAge: CleanupAge { didSet { defaults.set(cleanupAge.rawValue, forKey: "cleanupAge") } }
+    @Published var cleanupSize: CleanupSize { didSet { defaults.set(cleanupSize.rawValue, forKey: "cleanupSize") } }
     @Published var gifSize: GIFSize { didSet { defaults.set(gifSize.rawValue, forKey: "gifSize") } }
     @Published var gifFrameRate: Int { didSet { defaults.set(gifFrameRate, forKey: "gifFrameRate") } }
     @Published var theme: AppTheme { didSet { defaults.set(theme.rawValue, forKey: "theme") } }
@@ -282,6 +331,7 @@ final class AppSettings: ObservableObject {
     @Published var hoverPreviewDelay: PreviewDelay { didSet { defaults.set(hoverPreviewDelay.rawValue, forKey: "hoverPreviewDelay") } }
     @Published var captureAreaShortcut: Shortcut? { didSet { store(captureAreaShortcut, "captureAreaShortcut") } }
     @Published var captureScreenShortcut: Shortcut? { didSet { store(captureScreenShortcut, "captureScreenShortcut") } }
+    @Published var captureLastShortcut: Shortcut? { didSet { store(captureLastShortcut, "captureLastShortcut") } }
     @Published var recordAreaShortcut: Shortcut? { didSet { store(recordAreaShortcut, "recordAreaShortcut") } }
     @Published var recordScreenShortcut: Shortcut? { didSet { store(recordScreenShortcut, "recordScreenShortcut") } }
 
@@ -289,6 +339,13 @@ final class AppSettings: ObservableObject {
     @Published var lastTool: Tool { didSet { defaults.set(lastTool.rawValue, forKey: "lastTool") } }
     @Published var lastColorIndex: Int { didSet { defaults.set(lastColorIndex, forKey: "lastColorIndex") } }
     @Published var lastLineWidth: Double { didSet { defaults.set(lastLineWidth, forKey: "lastLineWidth") } }
+
+    // Not settings, but remembered: Restore Defaults leaves them alone.
+    @Published var lastArea: CaptureArea? { didSet { defaults.set(lastArea.flatMap { try? JSONEncoder().encode($0) }, forKey: "lastArea") } }
+    var didOnboard: Bool {
+        get { defaults.bool(forKey: "didOnboard") }
+        set { defaults.set(newValue, forKey: "didOnboard") }
+    }
 
     // Runtime only.
     @Published var isRecordingShortcut = false
@@ -306,6 +363,9 @@ final class AppSettings: ObservableObject {
             "videoReencodeQuality": 0.65, "videoReencodeSpeed": EncodeSpeed.small.rawValue,
             "imageReencode": ImageReencode.automatic.rawValue, "imageReencodeQuality": 0.8, "compressCaptures": true, "optimizeWhenIdle": true,
             "theme": AppTheme.system.rawValue, "accent": AccentTheme.system.rawValue,
+            "recordSystemAudio": true, "microphone": MicrophoneCapture.off, "recordingCountdown": CaptureDelay.three.rawValue,
+            "captureDelay": CaptureDelay.off.rawValue, "searchText": true,
+            "cleanupAge": CleanupAge.never.rawValue, "cleanupSize": CleanupSize.unlimited.rawValue,
             "showRecordingBar": true, "gifSize": GIFSize.medium.rawValue, "gifFrameRate": 15,
             "hoverPreview": true, "hoverPreviewDelay": PreviewDelay.medium.rawValue,
             "lastTool": Tool.arrow.rawValue, "lastColorIndex": 0, "lastLineWidth": 4,
@@ -334,6 +394,13 @@ final class AppSettings: ObservableObject {
         compressCaptures = defaults.bool(forKey: "compressCaptures")
         optimizeWhenIdle = defaults.bool(forKey: "optimizeWhenIdle")
         showRecordingBar = defaults.bool(forKey: "showRecordingBar")
+        recordSystemAudio = defaults.bool(forKey: "recordSystemAudio")
+        microphone = defaults.string(forKey: "microphone") ?? MicrophoneCapture.off
+        recordingCountdown = CaptureDelay(rawValue: defaults.integer(forKey: "recordingCountdown")) ?? .three
+        captureDelay = CaptureDelay(rawValue: defaults.integer(forKey: "captureDelay")) ?? .off
+        searchText = defaults.bool(forKey: "searchText")
+        cleanupAge = CleanupAge(rawValue: defaults.integer(forKey: "cleanupAge")) ?? .never
+        cleanupSize = CleanupSize(rawValue: defaults.integer(forKey: "cleanupSize")) ?? .unlimited
         gifSize = GIFSize(rawValue: defaults.string(forKey: "gifSize") ?? "") ?? .medium
         gifFrameRate = defaults.integer(forKey: "gifFrameRate")
         theme = AppTheme(rawValue: defaults.string(forKey: "theme") ?? "") ?? .system
@@ -343,8 +410,10 @@ final class AppSettings: ObservableObject {
         captureAreaShortcut = defaults.object(forKey: "captureAreaShortcut") == nil
             ? .defaultCaptureArea : Self.loadShortcut("captureAreaShortcut")
         captureScreenShortcut = Self.loadShortcut("captureScreenShortcut")
+        captureLastShortcut = Self.loadShortcut("captureLastShortcut")
         recordAreaShortcut = Self.loadShortcut("recordAreaShortcut")
         recordScreenShortcut = Self.loadShortcut("recordScreenShortcut")
+        lastArea = defaults.data(forKey: "lastArea").flatMap { try? JSONDecoder().decode(CaptureArea.self, from: $0) }
         lastTool = Tool(rawValue: defaults.integer(forKey: "lastTool")) ?? .arrow
         lastColorIndex = defaults.integer(forKey: "lastColorIndex")
         lastLineWidth = defaults.double(forKey: "lastLineWidth")
@@ -375,6 +444,13 @@ final class AppSettings: ObservableObject {
         compressCaptures = true
         optimizeWhenIdle = true
         showRecordingBar = true
+        recordSystemAudio = true
+        microphone = MicrophoneCapture.off
+        recordingCountdown = .three
+        captureDelay = .off
+        searchText = true
+        cleanupAge = .never
+        cleanupSize = .unlimited
         gifSize = .medium
         gifFrameRate = 15
         theme = .system
@@ -383,6 +459,7 @@ final class AppSettings: ObservableObject {
         hoverPreviewDelay = .medium
         captureAreaShortcut = .defaultCaptureArea
         captureScreenShortcut = nil
+        captureLastShortcut = nil
         recordAreaShortcut = nil
         recordScreenShortcut = nil
     }

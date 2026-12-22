@@ -38,6 +38,7 @@ final class CapturePreview {
                                onEdit: { [weak self] in self?.edit() },
                                onCopy: { [weak self] in self?.copy() },
                                onText: { [weak self] in self?.copyText() },
+                               onPin: { [weak self] in self?.pin() },
                                onClose: { [weak self] in self?.dismiss(editing: false) },
                                onHover: { [weak self] inside in inside ? self?.timer?.invalidate() : self?.startTimer() })
         let host = FirstMouseHostingView(rootView: view)
@@ -71,6 +72,11 @@ final class CapturePreview {
         startTimer()
     }
 
+    private func pin() {
+        PinnedScreenshot.pin(url, near: CGPoint(x: panel.frame.midX, y: panel.frame.midY))
+        dismiss(editing: false)
+    }
+
     /// When the capture isn't being edited, it can now be re-encoded in the background.
     private func dismiss(editing: Bool) {
         guard !isFinished else { return }
@@ -96,6 +102,7 @@ private struct PreviewView: View {
     let onEdit: () -> Void
     let onCopy: () -> Void
     let onText: () -> Void
+    let onPin: () -> Void
     let onClose: () -> Void
     let onHover: (Bool) -> Void
 
@@ -110,17 +117,12 @@ private struct PreviewView: View {
                 .onTapGesture(perform: onEdit)
                 .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 20, height: 20)
-                    .background(Circle().fill(.black.opacity(0.6)))
+            HStack {
+                CornerButton(symbol: "pin.fill", help: "Pin above other windows", id: "ssnap-preview-pin", action: onPin)
+                Spacer()
+                CornerButton(symbol: "xmark", help: "Close", id: "ssnap-preview-close", action: onClose)
             }
-            .buttonStyle(.plain)
             .padding(6)
-            .help("Close")
-            .accessibilityIdentifier("ssnap-preview-close")
 
             VStack {
                 Spacer()
@@ -138,6 +140,26 @@ private struct PreviewView: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.3), lineWidth: 1))
         .onHover(perform: onHover)
         .help("Click to add arrows, shapes or blur · Drag into another app")
+    }
+}
+
+private struct CornerButton: View {
+    let symbol: String
+    let help: String
+    let id: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(.black.opacity(0.6)))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityIdentifier(id)
     }
 }
 

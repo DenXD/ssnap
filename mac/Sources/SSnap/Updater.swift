@@ -133,7 +133,7 @@ final class Updater: ObservableObject {
 
     /// The update must be a newer SSnap that satisfies this copy's code signing requirement (same certificate),
     /// so macOS keeps the Screen Recording permission and nobody else can ship an update.
-    private static func verify(_ app: URL) throws {
+    static func verify(_ app: URL) throws {
         guard let bundle = Bundle(url: app), bundle.bundleIdentifier == Bundle.main.bundleIdentifier,
               let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
               isNewer(version, than: currentVersion) else { throw UpdateError.invalidArchive }
@@ -157,7 +157,7 @@ final class Updater: ObservableObject {
     }
 
     /// Opens the new version once this process has exited.
-    private static func relaunch() {
+    static func relaunch() {
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
         shell.arguments = ["-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"",

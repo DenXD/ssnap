@@ -1,33 +1,10 @@
 import AppKit
 import AVFoundation
-import os
 import ScreenCaptureKit
 import VideoToolbox
 
-/// Maps capture time to video time: starts at the first frame and leaves out pauses.
-struct RecordingClock {
-    private(set) var start: CMTime?
-    private(set) var pausedAt: CMTime?
-    private var pausedTotal = CMTime.zero
-
-    var isPaused: Bool { pausedAt != nil }
-
-    mutating func begin(at time: CMTime) { if start == nil { start = time } }
-    mutating func pause(at time: CMTime) { if pausedAt == nil { pausedAt = time } }
-    mutating func resume(at time: CMTime) {
-        guard let pausedAt else { return }
-        // Time paused before the first frame isn't part of the video anyway.
-        if start != nil { pausedTotal = pausedTotal + (time - pausedAt) }
-        self.pausedAt = nil
-    }
-    /// `time` with the pauses so far taken out.
-    func videoTime(_ time: CMTime) -> CMTime { (pausedAt.map { min($0, time) } ?? time) - pausedTotal }
-    func elapsed(at time: CMTime) -> Double {
-        start.map { max(0, (videoTime(time) - $0).seconds) } ?? 0
-    }
-}
-
-/// Records one display, or a region of it, to an MP4 (HEVC or H.264) in the captures folder. No audio.
+/// Records one display, or a region of it, to an MP4 (HEVC or H.264) in the captures folder, with system sound and
+/// the microphone if the options ask for them.
 /// The file is queued for background re-encoding afterwards when that is turned on.
 final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private(set) static var current: ScreenRecorder?
@@ -36,32 +13,58 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private let screen: NSScreen
     let url: URL
     private let options: RecordingOptions
-    private let queue = DispatchQueue(label: "ssnap.screen-recorder")
     private var stream: SCStream?
-    private var writer: AVAssetWriter?
-    private var input: AVAssetWriterInput?
-    private var sessionStarted = false
+    private var writer: RecordingWriter?
+    private var microphone: MicrophoneCapture?
     private var isStopping = false
     private var discards = false
+    /// Why the recording ended by itself.
+    private var stopReason: String?
     private var frameWindow: NSPanel?
     private var barWindow: NSPanel?
     private var listingWindow: NSPanel?
-    private let clock = OSAllocatedUnfairLock(initialState: RecordingClock())
-    // Used on `queue` only.
-    private var lastTime = CMTime.invalid
-    private var pausedFrame: CMSampleBuffer?
+    private var spaceTimer: Timer?
 
-    private static var now: CMTime { CMClockGetTime(CMClockGetHostTimeClock()) }
-    var isPaused: Bool { clock.withLock { $0.isPaused } }
+    var isPaused: Bool { writer?.isPaused ?? false }
     /// Length of the video so far, in seconds.
-    var elapsed: Double {
-        let now = Self.now
-        return clock.withLock { $0.elapsed(at: now) }
+    var elapsed: Double { writer?.elapsed ?? 0 }
+    var recordsMicrophone: Bool { microphone != nil }
+    func takeMicrophonePeak() -> Float { writer?.takeMicrophonePeak() ?? 0 }
+
+    /// Records the whole screen with system sound and microphone right away, whatever the settings for sound say.
+    static func startEverything(on screen: NSScreen) {
+        guard current == nil, CaptureSession.current == nil, ScreenCapturer.ensurePermission() else { return }
+        var options = RecordingOptions.defaults
+        options.systemAudio = true
+        if options.microphone == MicrophoneCapture.off { options.microphone = MicrophoneCapture.systemDefault }
+        Task { @MainActor in await prepare(screen: screen, rect: nil, options: options, countdown: 0) }
+    }
+
+    /// Asks for the microphone if it's needed, counts down, then starts.
+    @MainActor
+    static func prepare(screen: NSScreen, rect: CGRect?, options: RecordingOptions,
+                        countdown: Int = AppSettings.shared.recordingCountdown.rawValue) async {
+        var options = options
+        if options.microphone != MicrophoneCapture.off {
+            switch await MicrophoneCapture.requestAccess() {
+            case .granted: break
+            case .withoutMicrophone: options.microphone = MicrophoneCapture.off
+            case .cancelled: return
+            }
+        }
+        let area = rect?.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY) ?? screen.frame
+        Countdown.run(seconds: countdown, over: area) {
+            start(screen: screen, rect: rect, options: options)
+        }
     }
 
     /// `rect` is in the screen's local point space (origin bottom-left); nil records the whole screen.
     static func start(screen: NSScreen, rect: CGRect?, options: RecordingOptions) {
         guard current == nil else { return }
+        guard DiskSpace.available(at: AppSettings.shared.saveDirectory) ?? .max >= DiskSpace.neededToStart else {
+            Toast.show("Not enough free disk space to record", on: screen.visibleFrame)
+            return
+        }
         let recorder = ScreenRecorder(screen: screen, options: options)
         current = recorder
         onChange?()
@@ -95,20 +98,20 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
+    /// Stops and waits until the file is complete, for quitting.
+    @MainActor
+    func stopAndWait() async {
+        stop()
+        while ScreenRecorder.current === self { try? await Task.sleep(nanoseconds: 50_000_000) }
+    }
+
     func togglePause() {
-        guard !isStopping else { return }
-        let now = Self.now
-        guard isPaused else {
-            clock.withLock { $0.pause(at: now) }
+        guard !isStopping, let writer else { return }
+        if writer.isPaused {
+            writer.resume { DispatchQueue.main.async { ScreenRecorder.onChange?() } }
+        } else {
+            writer.pause()
             ScreenRecorder.onChange?()
-            return
-        }
-        queue.async { [self] in
-            clock.withLock { $0.resume(at: now) }
-            // The screen may have changed while paused and be still now, which sends no new frame.
-            if let frame = pausedFrame { append(frame, at: now) }
-            pausedFrame = nil
-            DispatchQueue.main.async { ScreenRecorder.onChange?() }
         }
     }
 
@@ -118,10 +121,11 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         guard let id = screen.displayID, let display = content.displays.first(where: { $0.displayID == id }) else {
             throw CocoaError(.featureUnsupported)
         }
-        // Our own windows (recording frame, toasts, capture overlay) stay out of the video.
+        // Our own windows (recording frame, toasts, capture overlay) stay out of the video, but not pinned screenshots.
         let pid = ProcessInfo.processInfo.processIdentifier
+        let pinned = PinnedScreenshot.windowIDs
         let filter = SCContentFilter(display: display, excludingApplications: content.applications.filter { $0.processID == pid },
-                                     exceptingWindows: [])
+                                     exceptingWindows: content.windows.filter { pinned.contains($0.windowID) })
 
         let frame = screen.frame
         let region = rect ?? CGRect(origin: .zero, size: frame.size)
@@ -138,20 +142,37 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         config.showsCursor = true
 
+        if options.systemAudio {
+            config.capturesAudio = true
+            config.sampleRate = AudioMixer.sampleRate
+            config.channelCount = AudioMixer.channels
+            config.excludesCurrentProcessAudio = true
+        }
+
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let outputSettings = codec.outputSettings(width: config.width, height: config.height, quality: options.quality,
                                                   frameRate: options.frameRate)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: outputSettings)
-        input.expectsMediaDataInRealTime = true
-        guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }
-        writer.add(input)
-        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        let device = MicrophoneCapture.device(for: options.microphone)
+        var sources: Set<AudioMixer.Source> = []
+        if options.systemAudio { sources.insert(.system) }
+        if device != nil { sources.insert(.microphone) }
+        let writer = try RecordingWriter(url: url, videoSettings: outputSettings, sources: sources)
+        writer.onFailure = { [weak self] in
+            DispatchQueue.main.async { self?.stop(because: "the file could not be written") }
+        }
         self.writer = writer
-        self.input = input
+        RecordingRecovery.began(url)
 
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
-        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: writer.queue)
+        if options.systemAudio { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: writer.queue) }
+        if let device {
+            do {
+                microphone = try MicrophoneCapture(device: device, writer: writer)
+            } catch {
+                Toast.show("Recording without the microphone: \(error.localizedDescription)", on: screen.visibleFrame)
+            }
+        }
         try await stream.startCapture()
         self.stream = stream
 
@@ -161,7 +182,19 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         if isStopping {
             try? await stream.stopCapture()
             await end(error: nil)
+            return
         }
+        spaceTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self, let space = DiskSpace.available(at: self.url), space < DiskSpace.neededToContinue else { return }
+            self.stop(because: "the disk is almost full")
+        }
+    }
+
+    /// Ends the recording and keeps it, telling the user why.
+    private func stop(because reason: String) {
+        guard !isStopping else { return }
+        stopReason = reason
+        stop()
     }
 
     /// macOS lists only apps that have a window, and an app missing from the list can't be left out of the video.
@@ -201,34 +234,16 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     // MARK: - SCStreamOutput / SCStreamDelegate
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid,
+        guard sampleBuffer.isValid else { return }
+        if type == .audio {
+            writer?.addSound(sampleBuffer, from: .system, at: sampleBuffer.presentationTimeStamp)
+            return
+        }
+        guard type == .screen,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let rawStatus = attachments.first?[.status] as? Int,
               SCFrameStatus(rawValue: rawStatus) == .complete else { return }
-        if isPaused {
-            pausedFrame = sampleBuffer
-        } else {
-            append(sampleBuffer, at: sampleBuffer.presentationTimeStamp)
-        }
-    }
-
-    /// Writes a frame captured at `time`, moved earlier by the pauses so far. Runs on `queue`.
-    private func append(_ sampleBuffer: CMSampleBuffer, at time: CMTime) {
-        guard let writer, let input, writer.status == .writing else { return }
-        let videoTime = clock.withLock { clock -> CMTime in
-            clock.begin(at: time)
-            return clock.videoTime(time)
-        }
-        if !sessionStarted {
-            writer.startSession(atSourceTime: videoTime)
-            sessionStarted = true
-        }
-        guard input.isReadyForMoreMediaData, !lastTime.isValid || videoTime > lastTime else { return }
-        var timing = CMSampleTimingInfo(duration: sampleBuffer.duration, presentationTimeStamp: videoTime, decodeTimeStamp: .invalid)
-        var retimed: CMSampleBuffer?
-        CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: sampleBuffer, sampleTimingEntryCount: 1,
-                                              sampleTimingArray: &timing, sampleBufferOut: &retimed)
-        if let retimed, input.append(retimed) { lastTime = videoTime }
+        writer?.addFrame(sampleBuffer)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -250,8 +265,12 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         barWindow = nil
         listingWindow?.close()
         listingWindow = nil
+        spaceTimer?.invalidate()
+        spaceTimer = nil
+        microphone?.stop()
         // If the system ended the capture (display unplugged, sharing stopped), what was recorded so far is kept.
-        let saved = await finishWriting()
+        let saved = await writer?.finish() ?? false
+        RecordingRecovery.ended()
         ScreenRecorder.current = nil
         ScreenRecorder.onChange?()
 
@@ -274,28 +293,11 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             NSPasteboard.general.clearContents()
             NSPasteboard.general.writeObjects([url as NSURL])
         }
-        if settings.showConfirmation {
+        if let stopReason {
+            Toast.show("Recording stopped and saved: \(stopReason)", on: screen.visibleFrame, duration: 5)
+        } else if settings.showConfirmation {
             Toast.show(copy ? "Recording saved & copied" : "Recording saved to \(url.deletingLastPathComponent().lastPathComponent)",
                        on: screen.visibleFrame)
-        }
-    }
-
-    private func finishWriting() async -> Bool {
-        await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                guard let writer, writer.status == .writing, sessionStarted else {
-                    writer?.cancelWriting()
-                    try? FileManager.default.removeItem(at: url)
-                    continuation.resume(returning: false)
-                    return
-                }
-                input?.markAsFinished()
-                // Frames only arrive when the screen changes, so end at "now" rather than at the last frame.
-                let now = Self.now
-                let end = clock.withLock { $0.videoTime(now) }
-                writer.endSession(atSourceTime: lastTime.isValid ? max(end, lastTime) : end)
-                writer.finishWriting { continuation.resume(returning: writer.status == .completed) }
-            }
         }
     }
 
@@ -319,5 +321,19 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         panel.contentView = border
         panel.orderFrontRegardless()
         frameWindow = panel
+    }
+}
+
+enum DiskSpace {
+    static let neededToStart: Int64 = 1_000_000_000
+    static let neededToContinue: Int64 = 300_000_000
+
+    /// Free space on the disk that holds `url`, or will hold it.
+    static func available(at url: URL) -> Int64? {
+        var url = url
+        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+        // The second value counts space macOS can clear, but is 0 on some external disks.
+        return [values?.volumeAvailableCapacity.map(Int64.init), values?.volumeAvailableCapacityForImportantUsage].compactMap { $0 }.max()
     }
 }

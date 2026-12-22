@@ -117,9 +117,12 @@ enum Exporter {
         }
     }
 
+    static func cleanPrefix(_ prefix: String) -> String {
+        prefix.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/", with: "-")
+    }
+
     static func uniqueName(prefix: String, ext: String, in dir: URL) -> String {
-        let trimmed = prefix.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "/", with: "-")
-        let base = [trimmed, nameFormatter.string(from: Date())].filter { !$0.isEmpty }.joined(separator: " ")
+        let base = [cleanPrefix(prefix), nameFormatter.string(from: Date())].filter { !$0.isEmpty }.joined(separator: " ")
         var name = base
         var i = 2
         while FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(name).\(ext)").path) {
@@ -169,7 +172,7 @@ enum Exporter {
 }
 
 enum Toast {
-    static func show(_ text: String, on visibleFrame: CGRect?) {
+    static func show(_ text: String, on visibleFrame: CGRect?, duration: TimeInterval = 1.4) {
         guard let area = visibleFrame ?? NSScreen.main?.visibleFrame else { return }
         let label = NSTextField(labelWithString: text)
         label.font = .systemFont(ofSize: 13, weight: .medium)
@@ -196,7 +199,7 @@ enum Toast {
         panel.contentView = background
         panel.orderFrontRegardless()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; panel.animator().alphaValue = 0 }) {
                 panel.close()
             }

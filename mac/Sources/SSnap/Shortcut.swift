@@ -90,6 +90,7 @@ final class ShortcutRecorderModel: ObservableObject {
 
 struct ShortcutRecorder: View {
     @Binding var shortcut: Shortcut?
+    var alignment = Alignment.center
     @StateObject private var model = ShortcutRecorderModel()
 
     var body: some View {
@@ -101,7 +102,7 @@ struct ShortcutRecorder: View {
                     model.start { shortcut = $0 }
                 }
             }
-            .frame(minWidth: 130)
+            .frame(minWidth: 130, alignment: alignment)
             if shortcut != nil && !model.isRecording {
                 Button {
                     shortcut = nil

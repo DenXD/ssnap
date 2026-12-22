@@ -7,6 +7,9 @@ final class RecordingSetupBar: NSView {
     private let fpsPopup = RecordingSetupBar.popup("ssnap-record-fps", tip: "Frame rate")
     private let codecPopup = RecordingSetupBar.popup("ssnap-record-codec", tip: "Codec")
     private let qualityPopup = RecordingSetupBar.popup("ssnap-record-quality", tip: "Quality")
+    private let microphonePopup = RecordingSetupBar.popup("ssnap-record-microphone", tip: "Microphone")
+    private let soundButton = NSButton(checkboxWithTitle: "System sound", target: nil, action: nil)
+    private let microphones = MicrophoneCapture.choices
     private let sizeLabel = NSTextField(labelWithString: "")
     private static let qualities = [0.4, 0.5, 0.65, 0.8, 0.9, 1.0]
 
@@ -42,11 +45,23 @@ final class RecordingSetupBar: NSView {
         fpsPopup.addItems(withTitles: RecordingOptions.frameRates.map { "\($0) fps" })
         codecPopup.addItems(withTitles: VideoCodec.allCases.map(\.title))
         qualityPopup.addItems(withTitles: Self.qualities.map { "Quality \(Int($0 * 100))%" })
-        for popup in [resolutionPopup, fpsPopup, codecPopup, qualityPopup] {
+        // By menu item: two microphones can have the same name, which addItems(withTitles:) would drop.
+        microphones.forEach { microphonePopup.menu?.addItem(withTitle: $0.title, action: nil, keyEquivalent: "") }
+        for popup in [resolutionPopup, fpsPopup, codecPopup, qualityPopup, microphonePopup] {
             popup.target = self
             popup.action = #selector(changed)
             stack.addArrangedSubview(popup)
         }
+
+        microphonePopup.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
+        soundButton.identifier = NSUserInterfaceItemIdentifier("ssnap-record-sound")
+        soundButton.controlSize = .small
+        soundButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        soundButton.refusesFirstResponder = true
+        soundButton.toolTip = "Record the sound of other apps"
+        soundButton.target = self
+        soundButton.action = #selector(changed)
+        stack.addArrangedSubview(soundButton)
 
         sizeLabel.identifier = NSUserInterfaceItemIdentifier("ssnap-record-size")
         sizeLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
@@ -77,6 +92,9 @@ final class RecordingSetupBar: NSView {
         let nearest = Self.qualities.enumerated().min { abs($0.element - options.quality) < abs($1.element - options.quality) }
         qualityPopup.selectItem(at: nearest?.offset ?? 2)
         qualityPopup.isHidden = !options.codec.supportsQuality
+        // A microphone that isn't connected now is replaced by the default one.
+        microphonePopup.selectItem(at: microphones.firstIndex { $0.id == options.microphone } ?? 1)
+        soundButton.state = options.systemAudio ? .on : .off
         sizeLabel.stringValue = "\(Int(outputSize.width)) × \(Int(outputSize.height))"
     }
 
@@ -102,6 +120,8 @@ final class RecordingSetupBar: NSView {
         options.frameRate = RecordingOptions.frameRates[fpsPopup.indexOfSelectedItem]
         options.codec = VideoCodec.allCases[codecPopup.indexOfSelectedItem]
         options.quality = Self.qualities[qualityPopup.indexOfSelectedItem]
+        options.microphone = microphones[microphonePopup.indexOfSelectedItem].id
+        options.systemAudio = soundButton.state == .on
         editor.setRecordingOptions(options)
     }
 

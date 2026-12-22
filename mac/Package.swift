@@ -17,5 +17,6 @@ let package = Package(
             path: "Sources/SSnap",
             linkerSettings: [.unsafeFlags(["-L", "\(vendor)/svt-av1/lib", "-L", "\(vendor)/webp/lib"])]
         ),
+        .testTarget(name: "SSnapTests", dependencies: ["SSnap"], path: "Tests/SSnapTests"),
     ]
 )

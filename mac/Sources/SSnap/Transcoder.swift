@@ -25,6 +25,13 @@ final class Transcoder: ObservableObject {
         didSet { UserDefaults.standard.set(waiting.map(\.path), forKey: Self.queueKey) }
     }
 
+    /// Files the user asked to compress. They go first, don't wait for the Mac to be idle, and work with compression turned off.
+    @Published private(set) var requested: Set<URL> = [] {
+        didSet { if requested.isEmpty { results = Results() } }
+    }
+    /// What came of the requested files so far, for one message when all are done.
+    private var results = Results()
+
     private static let queueKey = "optimizeQueue"
     private static let interval = 2.0
     /// The encoder holds up to a few GB. After this long on hold it gives them back, and the file starts over later.
@@ -52,7 +59,11 @@ final class Transcoder: ObservableObject {
                 && FileManager.default.fileExists(atPath: url.path)
         }
         if !new.isEmpty { waiting += new }
-        guard !waiting.isEmpty, timer == nil else { return }
+        if !waiting.isEmpty { startTimer() }
+    }
+
+    private func startTimer() {
+        guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in self?.tick() }
     }
 
@@ -61,6 +72,40 @@ final class Transcoder: ObservableObject {
         isForced = true
         tick()
     }
+
+    func compress(_ url: URL) { compress([url]) }
+
+    /// Compresses files now, one after another. A background file that is being worked on goes back to the queue.
+    func compress(_ urls: [URL]) {
+        let new = urls.filter { !requested.contains($0) }
+        guard !new.isEmpty else { return }
+        requested.formUnion(new)
+        waiting += new.filter { !waiting.contains($0) }
+        if let running, !requested.contains(running.url) { running.gate.cancel() }
+        startTimer()
+        tick()
+    }
+
+    /// Stops compressing a file and forgets about it. It stays as it is.
+    func cancel(_ url: URL) {
+        requested.remove(url)
+        waiting.removeAll { $0 == url }
+        if running?.url == url { running?.gate.cancel() }
+    }
+
+    /// Stops everything the user asked for. Files that are done stay compressed.
+    func cancelRequested() {
+        let stopped = requested
+        requested = []
+        waiting.removeAll { stopped.contains($0) }
+        if let running, stopped.contains(running.url) { running.gate.cancel() }
+    }
+
+    /// Whether compressing this screenshot now could make it smaller.
+    static func canCompressImage(_ url: URL) -> Bool { canCompressImage(url, Options(AppSettings.shared, isRequested: true)) }
+
+    /// The same for a video whose tracks SSnap can handle.
+    static func isCompressed(_ url: URL) -> Bool { isMarked(url, Options(AppSettings.shared, isRequested: true).video.rawValue) }
 
     /// Stops work on a file someone needs now. It stays in the queue and starts over later.
     func interrupt(_ url: URL) {
@@ -77,17 +122,19 @@ final class Transcoder: ObservableObject {
         return s.compressCaptures && (isVideo(url) ? s.videoReencode != .off : s.imageReencode != .off)
     }
 
+    private func shouldCompress(_ url: URL) -> Bool { requested.contains(url) || Self.isEnabled(for: url) }
+
     private var mayWork: Bool {
         // Always measured, so the load is fresh when it's needed.
         let isIdle = idle.isIdle(helper: running?.gate.helper)
         guard ScreenRecorder.current == nil, CaptureSession.current == nil else { return false }
-        return isForced || !AppSettings.shared.optimizeWhenIdle || isIdle
+        return isForced || !requested.isEmpty || !AppSettings.shared.optimizeWhenIdle || isIdle
     }
 
     private func tick() {
         let mayWork = mayWork
         if let running {
-            guard Self.isEnabled(for: running.url) else { return running.gate.cancel() }
+            guard shouldCompress(running.url) else { return running.gate.cancel() }
             if isPaused == mayWork {
                 isPaused = !mayWork
                 pausedAt = Date()
@@ -96,25 +143,31 @@ final class Transcoder: ObservableObject {
             if isPaused, Date().timeIntervalSince(pausedAt) > Self.maxPause { running.gate.cancel() }
             return
         }
-        waiting.removeAll { !FileManager.default.fileExists(atPath: $0.path) || !Self.isEnabled(for: $0) }
+        waiting.removeAll { !FileManager.default.fileExists(atPath: $0.path) || !shouldCompress($0) }
+        requested.formIntersection(waiting)
         guard !waiting.isEmpty else {
             timer?.invalidate()
             timer = nil
             isForced = false
             return
         }
-        guard mayWork, let next = waiting.first(where: Self.isFree) else { return }
+        // While something requested has to wait, for example for the editor, the rest waits too.
+        guard mayWork, let next = waiting.first(where: { requested.contains($0) && Self.isFree($0, isRequested: true) })
+            ?? (requested.isEmpty ? waiting.first { Self.isFree($0) } : nil) else { return }
         run(next)
     }
 
     /// Not open in an editor, being exported, or (as it may be renamed) on the clipboard.
-    private static func isFree(_ url: URL) -> Bool {
-        !MediaWindowController.shared.isEditing(url) && GIFExporter.shared.progress[url] == nil && !LibraryStore.shared.isOnClipboard(url)
+    private static func isFree(_ url: URL, isRequested: Bool = false) -> Bool {
+        !MediaWindowController.shared.isEditing(url) && GIFExporter.shared.progress[url] == nil
+            && (isRequested || !LibraryStore.shared.isOnClipboard(url))
     }
 
     private func run(_ url: URL) {
         let gate = Gate()
-        let options = Options(AppSettings.shared)
+        let isRequested = requested.contains(url)
+        let options = Options(AppSettings.shared, isRequested: isRequested)
+        let sizeBefore = Self.size(of: url)
         running = (url, gate)
         isPaused = false
         progress[url] = 0
@@ -124,25 +177,60 @@ final class Transcoder: ObservableObject {
             let report: (Double) -> Void = { value in
                 Task { @MainActor in if self.running?.gate === gate { self.progress[url] = value } }
             }
+            var sizeAfter: Int?
             do {
+                var output = url
                 if Self.isVideo(url) {
                     try await Self.optimizeVideo(url, options, gate: gate, progress: report)
                 } else {
-                    try await Self.optimizeImage(url, options, gate: gate)
+                    output = try await Self.optimizeImage(url, options, gate: gate)
                 }
+                sizeAfter = Self.size(of: output)
             } catch is CancellationError {
             } catch {
                 NSLog("SSnap: compressing \(url.lastPathComponent) failed: \(error)")
             }
-            await MainActor.run {
+            await MainActor.run { [sizeAfter] in
                 ProcessInfo.processInfo.endActivity(activity)
-                if !gate.isCancelled { self.waiting.removeAll { $0 == url } }
+                if !gate.isCancelled {
+                    if self.requested.contains(url) {
+                        self.results.add(before: sizeBefore, after: sizeAfter)
+                        if self.requested.count == 1 { Toast.show(self.results.summary, on: nil, duration: 2.5) }
+                        self.requested.remove(url)
+                    }
+                    self.waiting.removeAll { $0 == url }
+                }
                 self.progress[url] = nil
                 self.running = nil
                 self.isPaused = false
                 NotificationCenter.default.post(name: .libraryChanged, object: nil)
                 self.tick()
             }
+        }
+    }
+
+    struct Results {
+        private var smaller = 0, unchanged = 0, failed = 0
+        private var before = 0, after = 0
+
+        /// `after` is nil if the file couldn't be compressed.
+        mutating func add(before: Int, after: Int?) {
+            guard let after else { return failed += 1 }
+            guard after < before else { return unchanged += 1 }
+            smaller += 1
+            self.before += before
+            self.after += after
+        }
+
+        var summary: String {
+            let isSingle = smaller + unchanged + failed == 1
+            if smaller == 0 {
+                if failed == 0 { return "Already as small as it gets" }
+                return isSingle ? "Couldn't compress this capture" : "Couldn't compress \(failed) of \(failed + unchanged) captures"
+            }
+            let text = { (bytes: Int) in ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
+            let count = isSingle ? "" : smaller == 1 ? " 1 capture" : " \(smaller) captures"
+            return "Compressed\(count): \(text(before)) → \(text(after))" + (failed > 0 ? ", \(failed) failed" : "")
         }
     }
 
@@ -169,13 +257,17 @@ final class Transcoder: ObservableObject {
     private struct Options {
         let video: VideoReencode, videoQuality: Double, speed: EncodeSpeed
         let image: ImageReencode, imageQuality: Double
+        /// Someone is waiting for a requested file. The rest leaves the fast cores to other apps.
+        let priority: QualityOfService
 
-        init(_ s: AppSettings) {
-            video = s.videoReencode
+        /// A requested file is compressed even when its kind is turned off, in the format that is best here.
+        init(_ s: AppSettings, isRequested: Bool = false) {
+            video = isRequested && s.videoReencode == .off ? AV1Support.bestReencode : s.videoReencode
             videoQuality = s.videoReencodeQuality
             speed = s.videoReencodeSpeed
-            image = s.imageReencode
+            image = isRequested && s.imageReencode == .off ? .automatic : s.imageReencode
             imageQuality = s.imageReencodeQuality
+            priority = isRequested ? .userInitiated : .utility
         }
     }
 
@@ -261,12 +353,12 @@ final class Transcoder: ObservableObject {
     }
 
     /// Encodes in a process of its own: encoders use up to a few GB, and macOS gets all of it back only when the process ends.
-    private static func runHelper(_ arguments: [String], gate: Gate, onLine: (String) -> Void) async throws {
+    private static func runHelper(_ arguments: [String], priority: QualityOfService, gate: Gate, onLine: (String) -> Void) async throws {
         try await gate.pass()
         let helper = Process()
         helper.executableURL = Bundle.main.executableURL
         helper.arguments = arguments
-        helper.qualityOfService = .utility
+        helper.qualityOfService = priority
         let pipe = Pipe()
         helper.standardOutput = pipe
         try helper.run()
@@ -312,7 +404,8 @@ final class Transcoder: ObservableObject {
         }
     }
 
-    private static func optimizeImage(_ url: URL, _ options: Options, gate: Gate) async throws {
+    /// Returns where the screenshot is now: its extension can change.
+    private static func optimizeImage(_ url: URL, _ options: Options, gate: Gate) async throws -> URL {
         let original = Original(url)
         let folder = url.deletingLastPathComponent()
         let projectURL = ImageEditorView.projectURL(for: url)
@@ -329,7 +422,7 @@ final class Transcoder: ObservableObject {
         var newExtension: String?, isCopy = false, hasNewSource = false
         try await runHelper(ImageCompressor.arguments(input: canCompressImage(url, options) ? url : nil, output: temp, mode: options.image,
                                                       quality: options.imageQuality, source: source, sourceOutput: tempSource,
-                                                      copyOf: isPlain ? url : nil), gate: gate) { line in
+                                                      copyOf: isPlain ? url : nil), priority: options.priority, gate: gate) { line in
             switch ImageCompressor.Result(rawValue: line) {
             case .copy: isCopy = true
             case .source: hasNewSource = true
@@ -338,7 +431,7 @@ final class Transcoder: ObservableObject {
         }
         let result = newExtension, replacesSource = hasNewSource, dropsProject = isCopy
 
-        try await MainActor.run {
+        return try await MainActor.run {
             try original.check(gate)
             var output = url
             if let result {
@@ -376,6 +469,7 @@ final class Transcoder: ObservableObject {
                 if newProjectURL != projectURL { old.append(projectURL) }
             }
             for file in old { try FileManager.default.removeItem(at: file) }
+            return output
         }
     }
 
@@ -394,11 +488,17 @@ final class Transcoder: ObservableObject {
 
     // MARK: - Video
 
-    /// SSnap records MP4 without sound. Other videos in the folder are left alone, as their sound would be lost.
+    /// SSnap records MP4 with one video track and at most one with sound. Videos with anything else, which would be lost, are left alone.
     private static func canCompressVideo(_ url: URL, _ options: Options) async -> Bool {
-        guard url.pathExtension.lowercased() == "mp4", !isMarked(url, options.video.rawValue) else { return false }
+        guard !isMarked(url, options.video.rawValue) else { return false }
+        return await hasCompressibleTracks(url)
+    }
+
+    static func hasCompressibleTracks(_ url: URL) async -> Bool {
+        guard url.pathExtension.lowercased() == "mp4" else { return false }
         let asset = AVURLAsset(url: url)
-        guard let tracks = try? await asset.load(.tracks), tracks.count == 1, let track = tracks.first, track.mediaType == .video,
+        guard let tracks = try? await asset.load(.tracks), let track = tracks.first(where: { $0.mediaType == .video }),
+              tracks.allSatisfy({ $0 === track || $0.mediaType == .audio }),
               let format = try? await track.load(.formatDescriptions).first else { return false }
         return CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_AV1
     }
@@ -424,7 +524,7 @@ final class Transcoder: ObservableObject {
         defer { try? FileManager.default.removeItem(at: temp) }
 
         try await runHelper(VideoCompressor.arguments(input: url, output: temp, mode: options.video, quality: options.videoQuality,
-                                                      speed: options.speed), gate: gate) { line in
+                                                      speed: options.speed), priority: options.priority, gate: gate) { line in
             Double(line).map { progress($0 * 0.98) }
         }
         progress(1)
@@ -432,7 +532,8 @@ final class Transcoder: ObservableObject {
         // Never trade the original for a file that lost something.
         let result = AVURLAsset(url: temp)
         guard try await abs(result.load(.duration).seconds - source.load(.duration).seconds) < 0.1,
-              try await frameCount(result) == frameCount(source) else {
+              try await sampleCount(result, .video) == sampleCount(source, .video),
+              try await sampleCount(result, .audio) == sampleCount(source, .audio) else {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSDebugDescriptionErrorKey: "The compressed video is incomplete"])
         }
         try await gate.pass()
@@ -446,8 +547,12 @@ final class Transcoder: ObservableObject {
         }
     }
 
-    private static func frameCount(_ asset: AVAsset) async throws -> Int {
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else { return 0 }
+    /// One number for each track.
+    private static func sampleCount(_ asset: AVAsset, _ type: AVMediaType) async throws -> [Int] {
+        try await asset.loadTracks(withMediaType: type).map { try sampleCount(asset, $0) }
+    }
+
+    private static func sampleCount(_ asset: AVAsset, _ track: AVAssetTrack) throws -> Int {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
         output.alwaysCopiesSampleData = false
@@ -583,6 +688,10 @@ enum VideoCompressor {
         let encoder: FrameEncoder = mode == .av1
             ? try AV1Encoder(writer: writer, width: width, height: height, fps: Double(fps), quality: quality, preset: speed.svtPreset)
             : try HEVCSoftwareEncoder(writer: writer, width: width, height: height, fps: Double(fps), quality: quality)
+        var sounds: [SoundCopier] = []
+        for track in try await asset.loadTracks(withMediaType: .audio) {
+            sounds.append(try await SoundCopier(track: track, of: asset, writer: writer))
+        }
         guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
 
         var started = false
@@ -593,6 +702,7 @@ enum VideoCompressor {
             if !started {
                 writer.startSession(atSourceTime: pts)
                 started = true
+                sounds.forEach { $0.start() }
             }
             try encoder.encode(sample)
             let fraction = duration.seconds > 0 ? min(1, pts.seconds / duration.seconds) : 0
@@ -603,10 +713,53 @@ enum VideoCompressor {
         }
         guard reader.status == .completed, started else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
         try encoder.finish()
+        for sound in sounds { try await sound.finish() }
         writer.endSession(atSourceTime: duration)
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
     }
+}
+
+/// Moves one sound track of a video to its compressed copy without encoding it again.
+/// On a thread of its own: the writer holds back whichever of picture and sound is ahead.
+final class SoundCopier: @unchecked Sendable {
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+    private let input: AVAssetWriterInput
+    private let writer: AVAssetWriter
+    private var copying: Task<Void, Error>?
+
+    /// Create before the writer starts.
+    init(track: AVAssetTrack, of asset: AVAsset, writer: AVAssetWriter) async throws {
+        self.writer = writer
+        reader = try AVAssetReader(asset: asset)
+        output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: try await track.load(.formatDescriptions).first)
+        // The editor needs the names, and players must go on ignoring the tracks that are switched off.
+        input.marksOutputTrackAsEnabled = try await track.load(.isEnabled)
+        input.metadata = try await track.load(.metadata)
+        guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }
+        writer.add(input)
+    }
+
+    func start() {
+        copying = Task.detached(priority: .utility) { [self] in
+            defer { input.markAsFinished() }
+            guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
+            while let sample = output.copyNextSampleBuffer() {
+                while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+                    try await Task.sleep(nanoseconds: 2_000_000)
+                }
+                guard input.append(sample) else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+            }
+            guard reader.status == .completed else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+        }
+    }
+
+    func finish() async throws { try await copying?.value }
 }
 
 private protocol FrameEncoder {
