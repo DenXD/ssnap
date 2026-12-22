@@ -227,7 +227,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Sound")
                 } footer: {
-                    Footnote("Double-clicking the menu bar icon records the screen with both right away, whatever is chosen here. When both are recorded, the video editor can turn each one off or make it quieter. macOS asks for the microphone the first time you record with it. If the chosen microphone isn't connected, the default one is used.")
+                    Footnote("Double-clicking or ⌥-clicking the menu bar icon records the screen with both right away, whatever is chosen here. When both are recorded, the video editor can turn each one off or make it quieter. macOS asks for the microphone the first time you record with it. If the chosen microphone isn't connected, the default one is used.")
                 }
                 Section {
                     Picker("Size", selection: $settings.gifSize) {
@@ -325,6 +325,7 @@ struct SettingsView: View {
                     LabeledContent("Capture last area") { ShortcutRecorder(shortcut: $settings.captureLastShortcut) }
                     LabeledContent("Record area") { ShortcutRecorder(shortcut: $settings.recordAreaShortcut) }
                     LabeledContent("Record full screen") { ShortcutRecorder(shortcut: $settings.recordScreenShortcut) }
+                    LabeledContent("Record screen and all sound") { ShortcutRecorder(shortcut: $settings.recordEverythingShortcut) }
                     if let warning = shortcutWarning {
                         Label(warning, systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
@@ -354,7 +355,7 @@ struct SettingsView: View {
 
     private var shortcutWarning: String? {
         let shortcuts = [settings.captureAreaShortcut, settings.captureScreenShortcut, settings.captureLastShortcut,
-                         settings.recordAreaShortcut, settings.recordScreenShortcut].compactMap { $0 }
+                         settings.recordAreaShortcut, settings.recordScreenShortcut, settings.recordEverythingShortcut].compactMap { $0 }
         if shortcuts.enumerated().contains(where: { i, s in shortcuts[(i + 1)...].contains(s) }) {
             return "Two actions use the same shortcut."
         }

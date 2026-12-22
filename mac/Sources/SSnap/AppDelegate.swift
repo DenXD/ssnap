@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import os
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
@@ -15,8 +16,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return popover
     }()
     private var hotKeys: [HotKey] = []
+    private static let log = Logger(subsystem: "dev.ssnap.mac", category: "menubar")
     private var clicks = MenuBarClicks()
     private var appBeforePanel: NSRunningApplication?
+    /// The panel that is about to open.
+    private var openingPanel: DispatchWorkItem?
+    /// Where the click that opened the panel was.
+    private var panelClick = CGPoint.zero
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -32,10 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let settings = AppSettings.shared
         settings.$captureAreaShortcut
             .combineLatest(settings.$captureScreenShortcut, settings.$recordAreaShortcut, settings.$recordScreenShortcut)
-            .combineLatest(settings.$captureLastShortcut, settings.$isRecordingShortcut)
-            .sink { [weak self] shortcuts, last, isRecording in
+            .combineLatest(settings.$captureLastShortcut, settings.$recordEverythingShortcut, settings.$isRecordingShortcut)
+            .sink { [weak self] shortcuts, last, everything, isRecording in
                 self?.registerHotKeys(Shortcuts(area: shortcuts.0, screen: shortcuts.1, last: last, recordArea: shortcuts.2,
-                                                recordScreen: shortcuts.3), paused: isRecording)
+                                                recordScreen: shortcuts.3, everything: everything), paused: isRecording)
             }
             .store(in: &cancellables)
 
@@ -82,10 +88,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         Transcoder.shared.stop()
     }
 
-    // Left click: recent captures. Double-click: record everything. Right click: the classic menu.
+    // Left click: recent captures. Double-click or ⌥-click: record everything. Right click: the classic menu.
     // While recording, any click stops it.
     @objc private func statusItemClicked() {
-        let isBusy = Countdown.current != nil || ScreenRecorder.current != nil
+        openingPanel?.cancel()
         if !isBusy, NSApp.currentEvent?.type == .rightMouseUp {
             popover.performClose(nil)
             statusItem.menu = statusMenu
@@ -93,28 +99,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             statusItem.menu = nil
             return
         }
-        switch clicks.click(at: Date(), isBusy: isBusy) {
+        // macOS 27 passes the click on without the keys, so ask for what is held down now.
+        let action = clicks.click(at: Date(), isBusy: isBusy, isPanelShown: popover.isShown,
+                                  isOptionDown: NSEvent.modifierFlags.contains(.option))
+        Self.log.notice("Click: \(String(describing: action), privacy: .public)")
+        switch action {
         case .stop where Countdown.current != nil: Countdown.cancel()
         case .stop: ScreenRecorder.current?.stop()
-        case .togglePanel: togglePanel()
-        case .recordEverything:
-            recordEverything()
-            // The panel took the keyboard from the app that is about to be recorded.
-            appBeforePanel?.activate()
+        case .openPanel: openPanelSoon()
+        case .closePanel: popover.performClose(nil)
+        case .recordEverything: recordAfterPanel()
         case .nothing: break
         }
     }
 
-    private func togglePanel() {
-        if popover.isShown {
-            popover.performClose(nil)
-        } else if let button = statusItem.button {
-            LibraryStore.shared.reload()
-            appBeforePanel = NSWorkspace.shared.frontmostApplication
-            NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
-        }
+    private var isBusy: Bool { Countdown.current != nil || ScreenRecorder.current != nil }
+
+    /// Leaves time for the second click of a double-click: macOS 27 takes the open panel for a menu,
+    /// so a click on the icon then only closes it and isn't sent to the button.
+    private func openPanelSoon() {
+        let work = DispatchWorkItem { [weak self] in self?.openPanel() }
+        openingPanel = work
+        panelClick = NSEvent.mouseLocation
+        DispatchQueue.main.asyncAfter(deadline: .now() + MenuBarClicks.panelDelay, execute: work)
+    }
+
+    /// A slow second click comes when the panel is already open, and closes it.
+    private func panelClosed() {
+        let mouse = NSEvent.mouseLocation
+        guard !isBusy, abs(mouse.x - panelClick.x) < 20, abs(mouse.y - panelClick.y) < 20,
+              clicks.panelClosed(at: Date()) else { return }
+        Self.log.notice("Second click closed the panel")
+        DispatchQueue.main.async { [weak self] in self?.recordAfterPanel() }
+    }
+
+    private func recordAfterPanel() {
+        recordEverything()
+        // The panel took the keyboard from the app that is about to be recorded.
+        appBeforePanel?.activate()
+    }
+
+    private func openPanel() {
+        guard !isBusy, CaptureSession.current == nil, let button = statusItem.button else { return }
+        LibraryStore.shared.reload()
+        appBeforePanel = NSWorkspace.shared.frontmostApplication
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
     }
 
     /// The whole screen with the pointer on it, with system sound and microphone, without countdown.
@@ -128,6 +159,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverWillClose(_ notification: Notification) {
         QuickPreview.shared.close()
         LibraryStore.shared.clearHover()
+        panelClosed()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        appBeforePanel = nil
     }
 
     private func perform(_ action: LibraryAction) {
@@ -146,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private struct Shortcuts {
-        var area, screen, last, recordArea, recordScreen: Shortcut?
+        var area, screen, last, recordArea, recordScreen, everything: Shortcut?
     }
 
     // Hotkeys are paused while a shortcut is being recorded, so the current combo can be typed.
@@ -162,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             (shortcuts.last, { CaptureSession.start(.lastArea) }),
             (shortcuts.recordArea, { [weak self] in self?.toggleRecording(fullScreen: false) }),
             (shortcuts.recordScreen, { [weak self] in self?.toggleRecording(fullScreen: true) }),
+            (shortcuts.everything, { [weak self] in self?.toggleEverything() }),
         ]
         var unavailable: [Shortcut] = []
         for (shortcut, action) in actions {
@@ -177,6 +214,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             recorder.stop()
         } else {
             CaptureSession.start(fullScreen ? .fullScreen : .selection, video: true)
+        }
+    }
+
+    private func toggleEverything() {
+        if let recorder = ScreenRecorder.current {
+            recorder.stop()
+        } else if Countdown.current != nil {
+            Countdown.cancel()
+        } else {
+            recordAfterPanel()
         }
     }
 
@@ -198,7 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
         } else {
             button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "SSnap")
-            button.toolTip = "Double-click to record the screen with all sound"
+            button.toolTip = "Double-click or ⌥-click to record the screen with all sound"
             button.layer?.removeAnimation(forKey: Self.pulseKey)
         }
     }
@@ -227,8 +274,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         menu.addItem(.separator())
         menu.addItem(menuItem("Record Area", #selector(recordArea), shortcut: shortcuts.recordArea))
         menu.addItem(menuItem("Record Full Screen", #selector(recordScreen), shortcut: shortcuts.recordScreen))
-        let everything = NSMenuItem(title: "Record Screen and All Sound", action: #selector(recordEverything), keyEquivalent: "")
-        everything.toolTip = "Starts right away. Double-clicking the menu bar icon does the same."
+        let everything = menuItem("Record Screen and All Sound", #selector(recordEverything), shortcut: shortcuts.everything)
+        everything.toolTip = "Starts right away. Double-clicking or ⌥-clicking the menu bar icon does the same."
         menu.addItem(everything)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Open Captures Folder", action: #selector(openFolder), keyEquivalent: ""))
@@ -289,29 +336,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 }
 
-/// What a click on the menu bar icon means. The panel opens on the first click without waiting for a second one.
+/// What a click on the menu bar icon means.
 struct MenuBarClicks {
-    enum Action { case togglePanel, recordEverything, stop, nothing }
-    private enum Row { case new, panel, done }
+    enum Action { case openPanel, closePanel, recordEverything, stop, nothing }
+    private enum Row { case new, opening, closing, done }
 
-    var interval = NSEvent.doubleClickInterval
+    /// How long the panel waits for a second click.
+    static let panelDelay = min(0.3, NSEvent.doubleClickInterval)
+
+    private let interval: TimeInterval
     private var last = Date.distantPast
     private var row = Row.new
 
+    init(interval: TimeInterval = NSEvent.doubleClickInterval) {
+        self.interval = interval
+    }
+
     /// `isBusy` while recording or counting down.
-    mutating func click(at now: Date, isBusy: Bool) -> Action {
+    mutating func click(at now: Date, isBusy: Bool, isPanelShown: Bool = false, isOptionDown: Bool = false) -> Action {
         if now.timeIntervalSince(last) >= interval { row = .new }
         last = now
         switch row {
+        case .new where isBusy:
+            row = .done
+            return .stop
+        case .new where isOptionDown:
+            row = .done
+            return .recordEverything
         case .new:
-            row = isBusy ? .done : .panel
-            return isBusy ? .stop : .togglePanel
-        case .panel:
+            row = isPanelShown ? .closing : .opening
+            return isPanelShown ? .closePanel : .openPanel
+        case .opening, .closing:
             row = .done
             return isBusy ? .nothing : .recordEverything
         // More clicks in a row neither stop what just started nor start what just stopped.
         case .done:
             return .nothing
         }
+    }
+
+    /// The panel closed while the pointer was on the icon. True if the second click of a double-click did it.
+    mutating func panelClosed(at now: Date) -> Bool {
+        guard row == .opening, now.timeIntervalSince(last) < interval else { return false }
+        row = .done
+        last = now
+        return true
     }
 }

@@ -139,11 +139,39 @@ final class MenuBarClicksTests: XCTestCase {
     }
 
     func testClicks() {
-        XCTAssertEqual(actions([(0, false), (2, false)]), [.togglePanel, .togglePanel])
-        XCTAssertEqual(actions([(0, false), (0.2, false)]), [.togglePanel, .recordEverything])
+        XCTAssertEqual(actions([(0, false), (2, false)]), [.openPanel, .openPanel])
+        XCTAssertEqual(actions([(0, false), (0.2, false)]), [.openPanel, .recordEverything])
         // A triple click doesn't stop what it just started, a later click does.
-        XCTAssertEqual(actions([(0, false), (0.2, false), (0.4, true), (3, true)]), [.togglePanel, .recordEverything, .nothing, .stop])
+        XCTAssertEqual(actions([(0, false), (0.2, false), (0.4, true), (3, true)]), [.openPanel, .recordEverything, .nothing, .stop])
         // Stopping with a double-click doesn't open the panel or start again.
-        XCTAssertEqual(actions([(0, true), (0.2, false), (2, false)]), [.stop, .nothing, .togglePanel])
+        XCTAssertEqual(actions([(0, true), (0.2, false), (2, false)]), [.stop, .nothing, .openPanel])
+    }
+
+    /// macOS 27 closes the open panel instead of sending the second click.
+    func testSecondClickClosesPanel() {
+        let at = { Date(timeIntervalSince1970: 1000 + $0) }
+        var state = MenuBarClicks(interval: 0.5)
+        XCTAssertEqual(state.click(at: at(0), isBusy: false), .openPanel)
+        XCTAssertTrue(state.panelClosed(at: at(0.4)))
+        // Older systems send the click as well. It must not start a second recording or stop the first.
+        XCTAssertFalse(state.panelClosed(at: at(0.41)))
+        XCTAssertEqual(state.click(at: at(0.45), isBusy: true), .nothing)
+        XCTAssertEqual(state.click(at: at(3), isBusy: true), .stop)
+        // Opened and closed with two slow clicks.
+        XCTAssertEqual(state.click(at: at(10), isBusy: false), .openPanel)
+        XCTAssertFalse(state.panelClosed(at: at(11)))
+        // A click that closes the panel is not a double-click by itself.
+        XCTAssertEqual(state.click(at: at(11.1), isBusy: false, isPanelShown: true), .closePanel)
+        XCTAssertFalse(state.panelClosed(at: at(11.1)))
+        XCTAssertEqual(state.click(at: at(11.3), isBusy: false, isPanelShown: true), .recordEverything)
+    }
+
+    func testOptionClick() {
+        let at = { Date(timeIntervalSince1970: 1000 + $0) }
+        var state = MenuBarClicks(interval: 0.5)
+        XCTAssertEqual(state.click(at: at(0), isBusy: false, isOptionDown: true), .recordEverything)
+        // The second click of an ⌥-double-click doesn't stop it.
+        XCTAssertEqual(state.click(at: at(0.2), isBusy: true, isOptionDown: true), .nothing)
+        XCTAssertEqual(state.click(at: at(2), isBusy: true, isOptionDown: true), .stop)
     }
 }

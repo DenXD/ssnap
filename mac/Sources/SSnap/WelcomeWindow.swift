@@ -93,7 +93,7 @@ private struct WelcomeView: View {
             step("keyboard", "Capture with a shortcut", "Drag over an area, or click a window. More shortcuts are in Settings.") {
                 ShortcutRecorder(shortcut: $settings.captureAreaShortcut, alignment: .leading)
             }
-            step("menubar.rectangle", "Find it in the menu bar", "Click the camera icon for recent captures and recording. Double-click it to record the screen with all sound.") {
+            step("menubar.rectangle", "Find it in the menu bar", "Click the camera icon for recent captures and recording. Double-click or ⌥-click it to record the screen with all sound.") {
                 Toggle("Launch at login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
             }
             HStack {

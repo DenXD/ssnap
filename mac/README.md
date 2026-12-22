@@ -94,8 +94,9 @@ pause, stop and discard (moves the recording to the Trash); drag it anywhere. It
 out. MP4, mouse pointer included. HEVC / H.264 are hardware-encoded on Apple Silicon; captures above the encoder limit
 (H.264: 4096 × 2304, HEVC: 8192 × 4320) are scaled down.
 
-**Everything at once:** double-click the menu bar icon to record the screen with system sound and microphone right away,
-without setup or countdown, whatever the sound settings say. A click stops it.
+**Everything at once:** double-click or ⌥-click the menu bar icon to record the screen with system sound and microphone
+right away, without setup or countdown, whatever the sound settings say. A click stops it. It can also have its own shortcut
+(Settings → Shortcuts), which starts and stops it.
 
 **Sound:** with system sound and microphone, the first AAC track is their mix, because many players and websites play only
 the first one. Two more tracks, "System sound" and "Microphone", hold them separately. They are switched off, so players
@@ -144,7 +145,7 @@ date are touched, so other files in the folder are safe.
 Menu bar icon → **Settings…** (⌘,):
 
 - **General:** theme (System / Light / Dark) and accent color, quick preview on hover and its delay, launch at login, text search, welcome guide, restore defaults. The capture overlay and editors are always dark.
-- **Shortcuts:** capture area (default ⇧⌘2), capture full screen, capture last area, record area, record full screen (no default). Warns when a combo is taken by another app or used twice.
+- **Shortcuts:** capture area (default ⇧⌘2), capture full screen, capture last area, record area, record full screen, record screen and all sound (no default). Warns when a combo is taken by another app or used twice.
 - **Saving:** folder, file name prefix, format (PNG / JPEG / HEIC / AVIF, whichever this Mac can encode) with quality, Retina full-res or 1×, keep editable project on/off.
 - **Screen recording:** codec (HEVC default, about 30% smaller than H.264; each marked hardware or software for this Mac), quality (default 65%), 15 / 24 / 30 / 60 fps, resolution (as on screen 1× by default, 100% Retina, 75 / 50 / 25%, or fit 2160p / 1440p / 1080p / 720p), countdown, floating controls, system sound, microphone, GIF size and frame rate.
 - **Optimize:** compression on/off, videos (off / AV1 / software HEVC, quality, AV1 speed), screenshots (off / automatic / AVIF / HEIC, quality), only when idle, compress now, compress library, automatic cleanup.

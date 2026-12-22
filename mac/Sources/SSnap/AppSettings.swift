@@ -334,6 +334,7 @@ final class AppSettings: ObservableObject {
     @Published var captureLastShortcut: Shortcut? { didSet { store(captureLastShortcut, "captureLastShortcut") } }
     @Published var recordAreaShortcut: Shortcut? { didSet { store(recordAreaShortcut, "recordAreaShortcut") } }
     @Published var recordScreenShortcut: Shortcut? { didSet { store(recordScreenShortcut, "recordScreenShortcut") } }
+    @Published var recordEverythingShortcut: Shortcut? { didSet { store(recordEverythingShortcut, "recordEverythingShortcut") } }
 
     // Editor tool state, remembered between captures.
     @Published var lastTool: Tool { didSet { defaults.set(lastTool.rawValue, forKey: "lastTool") } }
@@ -413,6 +414,7 @@ final class AppSettings: ObservableObject {
         captureLastShortcut = Self.loadShortcut("captureLastShortcut")
         recordAreaShortcut = Self.loadShortcut("recordAreaShortcut")
         recordScreenShortcut = Self.loadShortcut("recordScreenShortcut")
+        recordEverythingShortcut = Self.loadShortcut("recordEverythingShortcut")
         lastArea = defaults.data(forKey: "lastArea").flatMap { try? JSONDecoder().decode(CaptureArea.self, from: $0) }
         lastTool = Tool(rawValue: defaults.integer(forKey: "lastTool")) ?? .arrow
         lastColorIndex = defaults.integer(forKey: "lastColorIndex")
@@ -462,6 +464,7 @@ final class AppSettings: ObservableObject {
         captureLastShortcut = nil
         recordAreaShortcut = nil
         recordScreenShortcut = nil
+        recordEverythingShortcut = nil
     }
 
     // A cleared shortcut is stored as empty data so it isn't replaced by the default on next launch.
