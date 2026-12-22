@@ -170,7 +170,6 @@ final class Updater: ObservableObject {
         if ScreenRecorder.current != nil { return "Stop the recording first, then install the update." }
         if CaptureSession.current != nil { return "Finish the current capture first, then install the update." }
         if !GIFExporter.shared.progress.isEmpty { return "Wait for the GIF export to finish, then install the update." }
-        if !Transcoder.shared.progress.isEmpty { return "Wait for background re-encoding to finish, then install the update." }
         return nil
     }
 

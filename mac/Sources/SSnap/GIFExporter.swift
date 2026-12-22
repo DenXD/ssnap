@@ -31,6 +31,7 @@ final class GIFExporter: ObservableObject {
 
     func export(_ url: URL) {
         guard progress[url] == nil else { return }
+        Transcoder.shared.interrupt(url)
         progress[url] = 0
         pending.append(url)
         runNext()

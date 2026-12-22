@@ -76,7 +76,7 @@ final class CapturePreview {
         guard !isFinished else { return }
         isFinished = true
         timer?.invalidate()
-        if !editing { Transcoder.shared.enqueueImage(url) }
+        if !editing { Transcoder.shared.enqueue(url) }
         if Self.current === self { Self.current = nil }
         let panel = panel
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; panel.animator().alphaValue = 0 }) {

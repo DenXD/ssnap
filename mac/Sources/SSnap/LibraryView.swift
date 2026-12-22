@@ -57,7 +57,7 @@ struct LibrarySection: Identifiable {
 final class LibraryStore: ObservableObject {
     static let shared = LibraryStore()
 
-    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "avif", "gif"]
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "avif", "webp", "gif"]
     static let videoExtensions: Set<String> = ["mp4", "mov"]
 
     @Published private(set) var items: [LibraryItem] = []
@@ -167,10 +167,34 @@ final class LibraryStore: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([item.url])
     }
 
+    /// The file to hand to other apps. Many of them refuse WebP and AVIF or show them as stickers, so those leave as PNG.
+    static func shareable(_ url: URL) -> URL {
+        guard [WebP.fileExtension, ImageFormat.avif.fileExtension].contains(url.pathExtension.lowercased()),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return url }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SSnap/Shared", isDirectory: true)
+        let output = folder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent).png")
+        let modified = { (url: URL) in (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
+        if let made = modified(output), let changed = modified(url), made > changed { return output }
+        let dpi = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])?[kCGImagePropertyDPIWidth] as? CGFloat ?? 72
+        guard let png = Exporter.encode(image, as: .png, scale: dpi / 72),
+              (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
+              (try? png.write(to: output, options: .atomic)) != nil else { return url }
+        return output
+    }
+
+    private var clipboard: (url: URL, change: Int)?
+
+    /// Whether the clipboard still refers to this file, so it can't be renamed.
+    func isOnClipboard(_ url: URL) -> Bool {
+        clipboard.map { $0.url == url && $0.change == NSPasteboard.general.changeCount } ?? false
+    }
+
     /// Copies the file itself; images also go on the clipboard as PNG/TIFF so they paste into apps that take pixels.
     func copy(_ item: LibraryItem) {
         let pasteboardItem = NSPasteboardItem()
-        pasteboardItem.setString(item.url.absoluteString, forType: .fileURL)
+        let file = Self.shareable(item.url)
+        pasteboardItem.setString(file.absoluteString, forType: .fileURL)
         if !item.isVideo, !item.isGIF, let image = NSImage(contentsOf: item.url), let tiff = image.tiffRepresentation {
             pasteboardItem.setData(tiff, forType: .tiff)
             if let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
@@ -179,6 +203,7 @@ final class LibraryStore: ObservableObject {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects([pasteboardItem])
+        clipboard = file == item.url && !item.isVideo ? (file, NSPasteboard.general.changeCount) : nil
         copied = item.url
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             if self?.copied == item.url { self?.copied = nil }
@@ -188,9 +213,10 @@ final class LibraryStore: ObservableObject {
     /// Moves the file, and its editable project if any, to the Trash.
     func delete(_ item: LibraryItem) {
         QuickPreview.shared.rowExited(item)
+        Transcoder.shared.interrupt(item.url)
         let projects = item.url.deletingLastPathComponent().appendingPathComponent("Projects", isDirectory: true)
         let name = item.title
-        let related = ["\(name).json", "\(name)-source.png", "\(name).video.json", "\(name)-source.mp4", "\(name)-source.mov"]
+        let related = ["\(name).json", "\(name)-source.png", "\(name)-source.webp", "\(name).video.json", "\(name)-source.mp4", "\(name)-source.mov"]
             .map { projects.appendingPathComponent($0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
         NSWorkspace.shared.recycle([item.url] + related) { [weak self] _, _ in
@@ -455,7 +481,9 @@ private struct LibraryRow: View {
 
     private var isHovered: Bool { store.hovered == item.url }
 
-    private var buttonCount: CGFloat { item.isGIF ? 3 : 4 }
+    /// AV1 on a Mac without an AV1 decoder can only be copied or moved.
+    private var isPlayable: Bool { AV1Support.isPlayable || store.videoInfo[item.cacheKey]?.codec != "AV1" }
+    private var buttonCount: CGFloat { item.isGIF || !isPlayable ? 3 : 4 }
     private var showsActions: Bool { isHovered && !store.isRecording(item) }
 
     // Hovering must never change the layout: the height is fixed and the buttons lie on top of the text, which fades out under them.
@@ -486,7 +514,7 @@ private struct LibraryRow: View {
                 HStack(spacing: 2) {
                     RowButton(symbol: store.copied == item.url ? "checkmark" : "doc.on.doc", help: "Copy", id: "ssnap-library-row-copy") { store.copy(item) }
                     if item.isVideo {
-                        RowButton(symbol: "photo.stack", help: "Save as GIF", id: "ssnap-library-row-gif") { GIFExporter.shared.export(item.url) }
+                        if isPlayable { RowButton(symbol: "photo.stack", help: "Save as GIF", id: "ssnap-library-row-gif") { GIFExporter.shared.export(item.url) } }
                     } else if !item.isGIF {
                         RowButton(symbol: "text.viewfinder", help: "Copy Text", id: "ssnap-library-row-text") { TextRecognizer.copyText(from: item.url) }
                     }
@@ -511,16 +539,16 @@ private struct LibraryRow: View {
         .onDrag {
             QuickPreview.shared.close()
             guard !store.isRecording(item) else { return NSItemProvider() }
-            return NSItemProvider(contentsOf: item.url) ?? NSItemProvider()
+            return NSItemProvider(contentsOf: LibraryStore.shareable(item.url)) ?? NSItemProvider()
         } preview: {
             thumbnailImage.frame(width: 96, height: 62).clipShape(RoundedRectangle(cornerRadius: 7))
         }
         .contextMenu {
             Button("Open") { store.open(item) }
-            if !item.isGIF { Button("Edit") { store.edit(item) } }
+            if !item.isGIF, isPlayable { Button("Edit") { store.edit(item) } }
             Button("Copy") { store.copy(item) }
             if item.isVideo {
-                Button("Save as GIF") { GIFExporter.shared.export(item.url) }
+                if isPlayable { Button("Save as GIF") { GIFExporter.shared.export(item.url) } }
             } else if !item.isGIF {
                 Button("Copy Text") { TextRecognizer.copyText(from: item.url) }
             }
@@ -586,7 +614,7 @@ private struct LibraryRow: View {
         } else if let progress = store.progress(for: item) {
             VStack(alignment: .leading, spacing: 3) {
                 RowProgress(value: progress)
-                Text(progress > 0 ? "Optimizing… \(Int(progress * 100))%" : "Waiting to optimize")
+                Text(Transcoder.shared.isPaused ? "Compression paused while you work" : progress > 0 ? "Compressing… \(Int(progress * 100))%" : "Compressing…")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

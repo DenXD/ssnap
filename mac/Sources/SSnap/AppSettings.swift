@@ -151,6 +151,13 @@ struct RecordingOptions {
     }
 }
 
+/// macOS plays AV1 only on Macs that decode it in hardware (M3 and later).
+enum AV1Support {
+    static let isPlayable = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+    /// The smallest format this Mac can also play.
+    static let bestReencode: VideoReencode = isPlayable ? .av1 : .hevc
+}
+
 enum VideoReencode: String, CaseIterable, Identifiable {
     case off, av1, hevc
     var id: String { rawValue }
@@ -176,26 +183,27 @@ enum EncodeSpeed: String, CaseIterable, Identifiable {
     }
     var svtPreset: Int {
         switch self {
-        case .fast: 10
-        case .balanced: 8
-        case .small: 6
+        case .fast: 8
+        case .balanced: 6
+        case .small: 4
         }
     }
 }
 
 enum ImageReencode: String, CaseIterable, Identifiable {
-    case off, avif, heic
+    case off, automatic, avif, heic
     var id: String { rawValue }
     var title: String {
         switch self {
         case .off: "Off"
-        case .avif: "AVIF (software, smallest)"
+        case .automatic: "Automatic (WebP or AVIF, smallest)"
+        case .avif: "AVIF (software)"
         case .heic: "HEIC (hardware)"
         }
     }
     var format: ImageFormat? {
         switch self {
-        case .off: nil
+        case .off, .automatic: nil
         case .avif: .avif
         case .heic: .heic
         }
@@ -263,6 +271,8 @@ final class AppSettings: ObservableObject {
     @Published var videoReencodeSpeed: EncodeSpeed { didSet { defaults.set(videoReencodeSpeed.rawValue, forKey: "videoReencodeSpeed") } }
     @Published var imageReencode: ImageReencode { didSet { defaults.set(imageReencode.rawValue, forKey: "imageReencode") } }
     @Published var imageReencodeQuality: Double { didSet { defaults.set(imageReencodeQuality, forKey: "imageReencodeQuality") } }
+    @Published var compressCaptures: Bool { didSet { defaults.set(compressCaptures, forKey: "compressCaptures") } }
+    @Published var optimizeWhenIdle: Bool { didSet { defaults.set(optimizeWhenIdle, forKey: "optimizeWhenIdle") } }
     @Published var showRecordingBar: Bool { didSet { defaults.set(showRecordingBar, forKey: "showRecordingBar") } }
     @Published var gifSize: GIFSize { didSet { defaults.set(gifSize.rawValue, forKey: "gifSize") } }
     @Published var gifFrameRate: Int { didSet { defaults.set(gifFrameRate, forKey: "gifFrameRate") } }
@@ -292,9 +302,9 @@ final class AppSettings: ObservableObject {
             "retinaScaling": RetinaScaling.original.rawValue, "saveProject": true,
             "doneAction": DoneAction.saveAndCopy.rawValue, "afterCapture": AfterCapture.preview.rawValue, "playSound": true, "showConfirmation": true,
             "showsCursor": false, "checkForUpdates": true, "videoCodec": VideoCodec.hevc.rawValue, "videoQuality": 0.65, "videoFrameRate": 30,
-            "videoResolution": VideoResolution.standard.rawValue, "videoReencode": VideoReencode.off.rawValue,
-            "videoReencodeQuality": 0.65, "videoReencodeSpeed": EncodeSpeed.balanced.rawValue,
-            "imageReencode": ImageReencode.off.rawValue, "imageReencodeQuality": 0.8,
+            "videoResolution": VideoResolution.standard.rawValue, "videoReencode": AV1Support.bestReencode.rawValue,
+            "videoReencodeQuality": 0.65, "videoReencodeSpeed": EncodeSpeed.small.rawValue,
+            "imageReencode": ImageReencode.automatic.rawValue, "imageReencodeQuality": 0.8, "compressCaptures": true, "optimizeWhenIdle": true,
             "theme": AppTheme.system.rawValue, "accent": AccentTheme.system.rawValue,
             "showRecordingBar": true, "gifSize": GIFSize.medium.rawValue, "gifFrameRate": 15,
             "hoverPreview": true, "hoverPreviewDelay": PreviewDelay.medium.rawValue,
@@ -316,11 +326,13 @@ final class AppSettings: ObservableObject {
         videoQuality = defaults.double(forKey: "videoQuality")
         videoFrameRate = defaults.integer(forKey: "videoFrameRate")
         videoResolution = VideoResolution(rawValue: defaults.string(forKey: "videoResolution") ?? "") ?? .standard
-        videoReencode = VideoReencode(rawValue: defaults.string(forKey: "videoReencode") ?? "") ?? .off
+        videoReencode = VideoReencode(rawValue: defaults.string(forKey: "videoReencode") ?? "") ?? AV1Support.bestReencode
         videoReencodeQuality = defaults.double(forKey: "videoReencodeQuality")
-        videoReencodeSpeed = EncodeSpeed(rawValue: defaults.string(forKey: "videoReencodeSpeed") ?? "") ?? .balanced
-        imageReencode = ImageReencode(rawValue: defaults.string(forKey: "imageReencode") ?? "") ?? .off
+        videoReencodeSpeed = EncodeSpeed(rawValue: defaults.string(forKey: "videoReencodeSpeed") ?? "") ?? .small
+        imageReencode = ImageReencode(rawValue: defaults.string(forKey: "imageReencode") ?? "") ?? .automatic
         imageReencodeQuality = defaults.double(forKey: "imageReencodeQuality")
+        compressCaptures = defaults.bool(forKey: "compressCaptures")
+        optimizeWhenIdle = defaults.bool(forKey: "optimizeWhenIdle")
         showRecordingBar = defaults.bool(forKey: "showRecordingBar")
         gifSize = GIFSize(rawValue: defaults.string(forKey: "gifSize") ?? "") ?? .medium
         gifFrameRate = defaults.integer(forKey: "gifFrameRate")
@@ -355,11 +367,13 @@ final class AppSettings: ObservableObject {
         videoQuality = 0.65
         videoFrameRate = 30
         videoResolution = .standard
-        videoReencode = .off
+        videoReencode = AV1Support.bestReencode
         videoReencodeQuality = 0.65
-        videoReencodeSpeed = .balanced
-        imageReencode = .off
+        videoReencodeSpeed = .small
+        imageReencode = .automatic
         imageReencodeQuality = 0.8
+        compressCaptures = true
+        optimizeWhenIdle = true
         showRecordingBar = true
         gifSize = .medium
         gifFrameRate = 15

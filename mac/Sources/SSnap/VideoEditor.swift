@@ -503,7 +503,7 @@ final class VideoEditorView: NSView, OverlayHost {
         encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(file).write(to: VideoProjectFile.url(for: url))
         NotificationCenter.default.post(name: .libraryChanged, object: nil)
-        Transcoder.shared.enqueueVideo(url)
+        Transcoder.shared.enqueue(url)
     }
 
     /// Renders the trimmed range with its annotations and encodes it like a new recording.

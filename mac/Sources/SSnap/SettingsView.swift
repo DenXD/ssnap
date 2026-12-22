@@ -207,43 +207,65 @@ struct SettingsView: View {
                 }
             case .optimize:
                 Section {
-                    Picker("Videos", selection: $settings.videoReencode) {
-                        ForEach(VideoReencode.allCases) { Text($0.title).tag($0) }
-                    }
-                    if settings.videoReencode != .off {
-                        LabeledContent("Video quality") {
-                            HStack {
-                                Slider(value: $settings.videoReencodeQuality, in: 0.4...1)
-                                Text("\(Int((settings.videoReencodeQuality * 100).rounded()))%")
-                                    .monospacedDigit()
-                                    .frame(width: 40, alignment: .trailing)
-                            }
-                        }
-                    }
-                    if settings.videoReencode == .av1 {
-                        Picker("AV1 speed", selection: $settings.videoReencodeSpeed) {
-                            ForEach(EncodeSpeed.allCases) { Text($0.title).tag($0) }
-                        }
-                    }
-                    Picker("Screenshots", selection: $settings.imageReencode) {
-                        ForEach(ImageReencode.allCases.filter { $0.format.map(ImageFormat.available.contains) ?? true }) {
-                            Text($0.title).tag($0)
-                        }
-                    }
-                    if settings.imageReencode != .off {
-                        LabeledContent("Image quality") {
-                            HStack {
-                                Slider(value: $settings.imageReencodeQuality, in: 0.5...1)
-                                Text("\(Int((settings.imageReencodeQuality * 100).rounded()))%")
-                                    .monospacedDigit()
-                                    .frame(width: 40, alignment: .trailing)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Background re-encoding")
+                    Toggle("Compress captures after saving", isOn: $settings.compressCaptures)
+                        .accessibilityIdentifier("ssnap-settings-compress")
                 } footer: {
-                    Footnote("After saving, files are re-encoded in the background (progress shows in the menu bar list) and replaced only if the result is smaller. AV1 is about 2–3× smaller than hardware HEVC, but on M1/M2 Macs QuickTime and Safari can't play it.")
+                    Footnote(settings.compressCaptures
+                        ? "Recording uses the fast hardware encoder. Saved files are compressed later and replaced only if the result is smaller."
+                        : "Screenshots and videos stay exactly as they were saved.")
+                }
+                if settings.compressCaptures {
+                    Section {
+                        Picker("Videos", selection: $settings.videoReencode) {
+                            ForEach(VideoReencode.allCases) { Text($0.title).tag($0) }
+                        }
+                        if settings.videoReencode != .off {
+                            LabeledContent("Video quality") {
+                                HStack {
+                                    Slider(value: $settings.videoReencodeQuality, in: 0.4...1)
+                                    Text("\(Int((settings.videoReencodeQuality * 100).rounded()))%")
+                                        .monospacedDigit()
+                                        .frame(width: 40, alignment: .trailing)
+                                }
+                            }
+                        }
+                        if settings.videoReencode == .av1 {
+                            Picker("AV1 speed", selection: $settings.videoReencodeSpeed) {
+                                ForEach(EncodeSpeed.allCases) { Text($0.title).tag($0) }
+                            }
+                            if !AV1Support.isPlayable {
+                                Label("This Mac can't play AV1. SSnap won't be able to play, edit or make GIFs from these videos. Choose HEVC to keep them working here.",
+                                      systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                    .font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Picker("Screenshots", selection: $settings.imageReencode) {
+                            ForEach(ImageReencode.allCases.filter { $0.format.map(ImageFormat.available.contains) ?? true }) {
+                                Text($0.title).tag($0)
+                            }
+                        }
+                        if settings.imageReencode != .off {
+                            LabeledContent(settings.imageReencode == .automatic ? "Photo quality" : "Image quality") {
+                                HStack {
+                                    Slider(value: $settings.imageReencodeQuality, in: 0.5...1)
+                                    Text("\(Int((settings.imageReencodeQuality * 100).rounded()))%")
+                                        .monospacedDigit()
+                                        .frame(width: 40, alignment: .trailing)
+                                }
+                            }
+                        }
+                    } footer: {
+                        Footnote("Automatic keeps text and interfaces pixel for pixel (WebP) and uses AVIF for photos and games. "
+                            + "AV1 plays only on Macs with M3 or later, or in apps such as VLC. HEVC plays everywhere, but rarely makes a recording smaller.")
+                    }
+                    Section {
+                        Toggle("Only when the Mac is idle", isOn: $settings.optimizeWhenIdle)
+                        CompressionQueue()
+                    } footer: {
+                        Footnote("Idle means a minute without keyboard or mouse, little load from other apps and power from the adapter. Compression pauses as soon as you are back.")
+                    }
                 }
             case .shortcuts:
                 Section {
@@ -367,5 +389,53 @@ private struct UpdateStatus: View {
     private var installButton: some View {
         Button("Install and Relaunch") { updater.install() }
             .accessibilityIdentifier("ssnap-settings-install-update")
+    }
+}
+
+/// What is waiting to be compressed, and a way to add captures from before compression was on.
+private struct CompressionQueue: View {
+    @ObservedObject private var transcoder = Transcoder.shared
+    @State private var isSearching = false
+
+    var body: some View {
+        LabeledContent(status) {
+            HStack {
+                if !transcoder.waiting.isEmpty, !transcoder.isForced {
+                    Button("Compress Now") { transcoder.compressNow() }
+                        .accessibilityIdentifier("ssnap-settings-compress-now")
+                }
+                Button("Compress Library…") { compressLibrary() }
+                    .disabled(isSearching)
+                    .accessibilityIdentifier("ssnap-settings-compress-library")
+            }
+        }
+    }
+
+    private var status: String {
+        let count = transcoder.waiting.count
+        if count == 0 { return "Nothing waiting" }
+        if transcoder.isPaused { return "Paused, \(count) left" }
+        return transcoder.progress.isEmpty ? "\(count) waiting" : "Compressing, \(count) left"
+    }
+
+    private func compressLibrary() {
+        isSearching = true
+        Task { @MainActor in
+            let (urls, bytes) = await transcoder.uncompressed()
+            isSearching = false
+            let alert = NSAlert()
+            guard !urls.isEmpty else {
+                alert.messageText = "Everything is already compressed"
+                alert.runModal()
+                return
+            }
+            let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+            alert.messageText = urls.count == 1 ? "Compress 1 capture (\(size))?" : "Compress \(urls.count) captures (\(size))?"
+            alert.informativeText = "The originals are replaced by smaller files, and this can't be undone. "
+                + (AppSettings.shared.optimizeWhenIdle ? "The work is done while the Mac is idle." : "The work starts now.")
+            alert.addButton(withTitle: "Compress")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn { transcoder.enqueue(urls) }
+        }
     }
 }

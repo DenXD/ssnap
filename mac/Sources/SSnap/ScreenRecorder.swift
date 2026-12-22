@@ -45,6 +45,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var discards = false
     private var frameWindow: NSPanel?
     private var barWindow: NSPanel?
+    private var listingWindow: NSPanel?
     private let clock = OSAllocatedUnfairLock(initialState: RecordingClock())
     // Used on `queue` only.
     private var lastTime = CMTime.invalid
@@ -113,7 +114,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     @MainActor
     private func begin(rect: CGRect?) async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await contentListingThisApp()
         guard let id = screen.displayID, let display = content.displays.first(where: { $0.displayID == id }) else {
             throw CocoaError(.featureUnsupported)
         }
@@ -161,6 +162,31 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             try? await stream.stopCapture()
             await end(error: nil)
         }
+    }
+
+    /// macOS lists only apps that have a window, and an app missing from the list can't be left out of the video.
+    /// The capture overlay is already closed here, so an invisible window stands in for SSnap during the recording.
+    @MainActor
+    private func contentListingThisApp() async throws -> SCShareableContent {
+        let panel = NSPanel(contentRect: CGRect(x: screen.frame.minX, y: screen.frame.minY, width: 1, height: 1),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.orderFrontRegardless()
+        listingWindow = panel
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        // The window server can take a moment to report a new window.
+        for _ in 0..<10 where !content.applications.contains(where: { $0.processID == pid }) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        }
+        return content
     }
 
     /// Video size for a region of `points`: the chosen resolution, then scaled down further if the encoder can't take it.
@@ -222,6 +248,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         barWindow?.close()
         barWindow?.contentView = nil
         barWindow = nil
+        listingWindow?.close()
+        listingWindow = nil
         // If the system ended the capture (display unplugged, sharing stopped), what was recorded so far is kept.
         let saved = await finishWriting()
         ScreenRecorder.current = nil
@@ -239,7 +267,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             return
         }
         NotificationCenter.default.post(name: .libraryChanged, object: nil)
-        Transcoder.shared.enqueueVideo(url)
+        Transcoder.shared.enqueue(url)
         if settings.playSound { Exporter.playCaptureSound() }
         let copy = settings.doneAction != .save
         if copy {

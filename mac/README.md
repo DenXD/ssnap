@@ -10,8 +10,9 @@ Spec: [`../capture_app_spec/README.md`](../capture_app_spec/README.md). Requires
 open build/SSnap.app
 ```
 
-The first build also compiles the [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) encoder (BSD) into `Vendor/`
-via `scripts/build-svt-av1.sh`; it needs `cmake` (`brew install cmake`). Plain `swift build` expects it to be there.
+The first build also compiles the [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1) and
+[libwebp](https://chromium.googlesource.com/webm/libwebp) encoders (both BSD) into `Vendor/`
+via `scripts/build-svt-av1.sh` and `scripts/build-webp.sh`; they need `cmake` (`brew install cmake`). Plain `swift build` expects them to be there.
 
 The first capture asks for **Screen Recording** permission.
 
@@ -78,11 +79,20 @@ mouse pointer included. HEVC / H.264 are hardware-encoded on Apple Silicon; capt
 the clipboard: from the panel, the corner preview, or the editor (⇧⌘C; only the cropped area).
 **Save as GIF** turns a video into a looping GIF next to it. Size and frame rate are in Settings → Recording.
 
-### Background re-encoding
+### Compression
 
-Optional, in Settings. After a capture is saved it is re-encoded in the background and replaced only if the result is
-smaller: videos to AV1 (SVT-AV1, about 2–3× smaller than hardware HEVC; QuickTime/Safari on M1/M2 can't play it) or
-software HEVC, screenshots to AVIF or HEIC. Editable projects are updated to point at the new image.
+Recording uses the fast hardware encoder so it doesn't slow the Mac down. Saved captures are compressed later, while the
+Mac is idle: a minute without input, little load from other apps, on power. Work pauses when you are back, and the
+queue survives a restart. **Compress captures after saving** in Settings → Optimize turns it all off.
+
+- **Videos:** AV1 (SVT-AV1), or software HEVC. AV1 is the default only on Macs that can play it (M3 and later); elsewhere
+  it needs an app such as VLC or IINA, and SSnap can't play or edit it.
+  HEVC rarely makes a recording smaller, and then the original stays.
+- **Screenshots:** lossless WebP for text and interfaces, AVIF for photos and games, whichever suits the picture. They leave
+  SSnap as PNG when dragged or copied, because many apps don't take WebP or AVIF.
+
+A file is replaced only by a smaller one that was checked first (same pixels for WebP, same length and frames for
+video) and keeps its date. **Compress Library…** does the same for captures you already have.
 
 ## Settings
 
@@ -92,7 +102,7 @@ Menu bar icon → **Settings…** (⌘,):
 - **Shortcuts:** capture area (default ⇧⌘2), capture full screen, record area, record full screen (no default). Warns when a combo is taken by another app or used twice.
 - **Saving:** folder, file name prefix, format (PNG / JPEG / HEIC / AVIF, whichever this Mac can encode) with quality, Retina full-res or 1×, keep editable project on/off.
 - **Screen recording:** codec (HEVC default, about 30% smaller than H.264; each marked hardware or software for this Mac), quality (default 65%), 15 / 24 / 30 / 60 fps, resolution (as on screen 1× by default, 100% Retina, 75 / 50 / 25%, or fit 2160p / 1440p / 1080p / 720p), floating controls, GIF size and frame rate.
-- **Optimize:** background re-encoding of videos (off / AV1 / software HEVC, quality, AV1 speed) and screenshots (off / AVIF / HEIC, quality).
+- **Optimize:** compression on/off, videos (off / AV1 / software HEVC, quality, AV1 speed), screenshots (off / automatic / AVIF / HEIC, quality), only when idle, compress now, compress library.
 - **After capture:** what Done does (save + copy / copy / save), sound, confirmation toast, include mouse pointer.
 
 The editor also remembers your last tool, color and stroke width.
@@ -100,7 +110,7 @@ The editor also remembers your last tool, color and stroke width.
 ## Output
 
 - `<folder>/<prefix> <date> at <time>.<format>`: the flattened image (the clipboard always gets PNG + TIFF)
-- `<folder>/Projects/<name>.json` + `<name>-source.png`: editable project (crop + annotations) and the original full-screen capture
+- `<folder>/Projects/<name>.json` + `<name>-source.png` or `.webp`: editable project (crop + annotations) and the original capture. Compression removes them for captures without annotations, where they would only be a second copy
 - `<folder>/<prefix> <date> at <time>.mp4`: screen recording (copied to the clipboard as a file unless Done is set to "Save only")
 
 ## Layout
@@ -123,5 +133,10 @@ The editor also remembers your last tool, color and stroke width.
 | `ScreenCapturer.swift` | Permission, ScreenCaptureKit display capture, window list |
 | `ScreenRecorder.swift` | Screen/area recording: SCStream → AVAssetWriter (HEVC / H.264 MP4), recording frame |
 | `RecordingSetupBar.swift` | Quick settings bar shown before a recording starts |
-| `Transcoder.swift` | Background re-encoding queue: SVT-AV1 / software HEVC for video, AVIF / HEIC for images |
+| `Transcoder.swift` | Background compression queue: SVT-AV1 / software HEVC for video, WebP / AVIF / HEIC for images |
+| `WebP.swift` | Lossless WebP encoding with color profile and DPI |
+| `IdleMonitor.swift` | Tells when the Mac is idle |
 | `HotKey.swift` | Carbon global hotkey |
+
+The app icon is drawn in `Resources/icon` (`graphite`, used now, and a light `silver` variant);
+`swift Resources/icon/render.swift graphite` rebuilds `Resources/AppIcon.icns`.

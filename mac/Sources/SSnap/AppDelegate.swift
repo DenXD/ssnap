@@ -54,7 +54,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         LibraryStore.shared.willOpen = { [weak self] in self?.popover.performClose(nil) }
         LibraryStore.shared.reload()
+        Transcoder.shared.start()
         Updater.shared.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        Transcoder.shared.stop()
     }
 
     // Left click: recent captures. Right click: the classic menu. While recording, any click stops it.

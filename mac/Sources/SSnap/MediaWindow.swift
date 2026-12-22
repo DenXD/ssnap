@@ -35,8 +35,42 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
 
     private static func isGIF(_ url: URL) -> Bool { url.pathExtension.lowercased() == "gif" }
 
+    private static func isUnplayableAV1(_ url: URL) -> Bool {
+        guard !AV1Support.isPlayable, let item = LibraryStore.shared.items.first(where: { $0.url == url }) else { return false }
+        return LibraryStore.shared.videoInfo[item.cacheKey]?.codec == "AV1"
+    }
+
+    private static func unplayableNotice() -> NSView {
+        let icon = NSImageView(image: NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)!
+            .withSymbolConfiguration(.init(pointSize: 34, weight: .light))!)
+        icon.contentTintColor = .systemOrange
+        let title = NSTextField(labelWithString: "This Mac can't play AV1 video")
+        title.font = .systemFont(ofSize: 17, weight: .semibold)
+        let text = NSTextField(wrappingLabelWithString: "The file is fine. It plays on Macs with M3 or later, or in an app such as VLC or IINA. "
+            + "To keep new recordings playable here, set Settings → Optimize → Videos to HEVC or Off.")
+        text.alignment = .center
+        text.textColor = .secondaryLabelColor
+        text.preferredMaxLayoutWidth = 440
+        let stack = NSStackView(views: [icon, title, text])
+        stack.orientation = .vertical
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let container = NSView()
+        container.identifier = NSUserInterfaceItemIdentifier("ssnap-media-unplayable")
+        container.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            text.widthAnchor.constraint(lessThanOrEqualToConstant: 440),
+        ])
+        return container
+    }
+
+    /// Background compression keeps away from a file while it is open in an editor.
+    func isEditing(_ url: URL) -> Bool { isEditing && self.url == url }
+
     private func isBusy(_ url: URL) -> Bool {
-        GIFExporter.shared.progress[url] != nil || Transcoder.shared.progress[url] != nil || ScreenRecorder.current?.url == url
+        GIFExporter.shared.progress[url] != nil || ScreenRecorder.current?.url == url
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -90,8 +124,11 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         window.title = url.deletingPathExtension().lastPathComponent
 
         let isVideo = Self.isVideo(url)
+        let isUnplayable = isVideo && Self.isUnplayableAV1(url)
         let media: NSView
-        if isVideo {
+        if isUnplayable {
+            media = Self.unplayableNotice()
+        } else if isVideo {
             let playerView = AVPlayerView()
             playerView.identifier = NSUserInterfaceItemIdentifier("ssnap-media-player")
             playerView.controlsStyle = .inline
@@ -125,9 +162,9 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
         edit.onClick { [weak self] in self?.edit() }
 
         let gif = button("photo.stack", "Save as GIF", "ssnap-media-gif") { GIFExporter.shared.export(url) }
-        gif.isHidden = !isVideo
+        gif.isHidden = !isVideo || isUnplayable
         // The editor would flatten a GIF to one frame.
-        edit.isHidden = Self.isGIF(url)
+        edit.isHidden = Self.isGIF(url) || isUnplayable
 
         let bar = NSStackView(views: [
             previous, next, NSView(),
@@ -165,14 +202,15 @@ final class MediaWindowController: NSObject, NSWindowDelegate {
     // MARK: - Editing
 
     private func edit() {
-        guard let url, let window, !isEditing, !Self.isGIF(url) else { return }
+        guard let url, let window, !isEditing, !Self.isGIF(url), !(Self.isVideo(url) && Self.isUnplayableAV1(url)) else { return }
         if isBusy(url) {
             let alert = NSAlert()
             alert.messageText = "This capture is still being written"
-            alert.informativeText = "Wait until recording background re-encoding or GIF export finishes, then edit it."
+            alert.informativeText = "Wait until recording or GIF export finishes, then edit it."
             alert.beginSheetModal(for: window, completionHandler: nil)
             return
         }
+        Transcoder.shared.interrupt(url)
         player?.pause()
         let editor: NSView?
         if Self.isVideo(url) {
@@ -336,7 +374,7 @@ final class ImageEditorView: NSView, OverlayHost {
         overlay.fit(canvasSize, in: area)
     }
 
-    static func projectURL(for url: URL) -> URL {
+    nonisolated static func projectURL(for url: URL) -> URL {
         url.deletingLastPathComponent().appendingPathComponent("Projects/\(url.deletingPathExtension().lastPathComponent).json")
     }
 
@@ -403,14 +441,19 @@ final class ImageEditorView: NSView, OverlayHost {
     func release() {
         guard !isReleased else { return }
         isReleased = true
-        Transcoder.shared.enqueueImage(url)
+        Transcoder.shared.enqueue(url)
     }
 
     private func write(_ image: CGImage, scale: CGFloat, state: EditorState) throws {
         let settings = AppSettings.shared
         let format = ImageFormat(fileExtension: url.pathExtension) ?? .png
-        let quality = format.isLossy ? (format == settings.imageReencode.format ? settings.imageReencodeQuality : settings.quality) : nil
-        guard let data = Exporter.encode(image, as: format.utType, scale: scale, quality: quality) else {
+        let isCompressed = format == settings.imageReencode.format || (format == .avif && settings.imageReencode == .automatic)
+        let quality = format.isLossy ? (isCompressed ? settings.imageReencodeQuality : settings.quality) : nil
+        // A quick WebP for now: the background compression makes it smaller later.
+        let data = url.pathExtension.lowercased() == WebP.fileExtension
+            ? WebP.lossless(image, scale: scale, effort: 2)
+            : Exporter.encode(image, as: format.utType, scale: scale, quality: quality)
+        guard let data else {
             throw CocoaError(.fileWriteUnknown)
         }
         try data.write(to: url, options: .atomic)

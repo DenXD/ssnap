@@ -108,7 +108,7 @@ enum Exporter {
                     switch after {
                     case .preview: CapturePreview.show(imageURL, image: output, in: visibleFrame)
                     case .editor: MediaWindowController.shared.show(imageURL)
-                    case .nothing: if save { Transcoder.shared.enqueueImage(imageURL) }
+                    case .nothing: if save { Transcoder.shared.enqueue(imageURL) }
                     }
                 }
             } catch {

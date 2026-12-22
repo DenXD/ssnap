@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 
 CONFIG="${1:-release}"
 ./scripts/build-svt-av1.sh
+./scripts/build-webp.sh
 swift build -c "$CONFIG"
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 
@@ -15,6 +16,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/SSnap" "$APP/Contents/MacOS/SSnap"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 IDENTITY="${SSNAP_SIGN_IDENTITY:-}"
 if [[ -z "$IDENTITY" ]] && security find-certificate -c "onoff.top" >/dev/null 2>&1; then
