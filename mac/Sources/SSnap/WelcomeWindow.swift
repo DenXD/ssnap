@@ -62,7 +62,6 @@ private final class WelcomeModel: ObservableObject {
 private struct WelcomeView: View {
     let done: () -> Void
     @StateObject private var model = WelcomeModel()
-    @StateObject private var loginItem = LoginItemModel()
     @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
@@ -94,7 +93,7 @@ private struct WelcomeView: View {
                 ShortcutRecorder(shortcut: $settings.captureAreaShortcut, alignment: .leading)
             }
             step("menubar.rectangle", "Find it in the menu bar", "Click the camera icon for recent captures and recording. Double-click or ⌥-click it to record the screen with all sound.") {
-                Toggle("Launch at login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
+                LoginItemToggle()
             }
             HStack {
                 Spacer()

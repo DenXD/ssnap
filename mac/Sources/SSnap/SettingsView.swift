@@ -49,8 +49,29 @@ enum SettingsPane: String, CaseIterable {
 }
 
 final class LoginItemModel: ObservableObject {
-    @Published var isEnabled = SMAppService.mainApp.status == .enabled
-    @Published var error: String?
+    @Published private(set) var isEnabled = false
+    /// macOS keeps the app from starting until it is allowed in System Settings.
+    @Published private(set) var needsApproval = false
+    @Published private(set) var error: String?
+    private var observer: Any?
+
+    init() {
+        refresh()
+        // Login items can also be changed in System Settings.
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func refresh() {
+        let status = SMAppService.mainApp.status
+        isEnabled = status == .enabled || status == .requiresApproval
+        needsApproval = status == .requiresApproval
+    }
 
     func set(_ enabled: Bool) {
         do {
@@ -63,20 +84,41 @@ final class LoginItemModel: ObservableObject {
         } catch {
             self.error = error.localizedDescription
         }
-        isEnabled = SMAppService.mainApp.status == .enabled
+        refresh()
+        // Registering an app that was turned off in System Settings throws, but the button below the switch says what to do.
+        if needsApproval { error = nil }
+    }
+}
+
+/// The switch used in Settings and the welcome window.
+struct LoginItemToggle: View {
+    @StateObject private var model = LoginItemModel()
+
+    var body: some View {
+        Toggle("Launch at login", isOn: Binding(get: { model.isEnabled }, set: { model.set($0) }))
+            .accessibilityIdentifier("ssnap-launch-at-login")
+        if model.needsApproval {
+            HStack {
+                Text("Allow SSnap in System Settings → Login Items.").font(.callout).foregroundStyle(.secondary)
+                Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+            }
+        }
+        if let error = model.error {
+            Text(error).font(.callout).foregroundStyle(.red)
+        }
     }
 }
 
 struct SettingsView: View {
     let pane: SettingsPane
     @ObservedObject private var settings = AppSettings.shared
-    @StateObject private var loginItem = LoginItemModel()
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         Form {
             switch pane {
             case .general:
+                Section("Startup") { LoginItemToggle() }
                 Section {
                     Picker("Theme", selection: $settings.theme) {
                         ForEach(AppTheme.allCases) { Text($0.title).tag($0) }
@@ -101,12 +143,6 @@ struct SettingsView: View {
                     Text("Quick preview")
                 } footer: {
                     Footnote("Rest the pointer on a thumbnail in the menu bar panel to see it larger. Videos play without sound until the pointer leaves the capture.")
-                }
-                Section("Startup") {
-                    Toggle("Launch at login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
-                    if let error = loginItem.error {
-                        Text(error).font(.callout).foregroundStyle(.red)
-                    }
                 }
                 Section {
                     Toggle("Search the text in screenshots", isOn: $settings.searchText)

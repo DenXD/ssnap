@@ -144,7 +144,7 @@ date are touched, so other files in the folder are safe.
 
 Menu bar icon → **Settings…** (⌘,):
 
-- **General:** theme (System / Light / Dark) and accent color, quick preview on hover and its delay, launch at login, text search, welcome guide, restore defaults. The capture overlay and editors are always dark.
+- **General:** launch at login, theme (System / Light / Dark) and accent color, quick preview on hover and its delay, text search, welcome guide, restore defaults. The capture overlay and editors are always dark.
 - **Shortcuts:** capture area (default ⇧⌘2), capture full screen, capture last area, record area, record full screen, record screen and all sound (no default). Warns when a combo is taken by another app or used twice.
 - **Saving:** folder, file name prefix, format (PNG / JPEG / HEIC / AVIF, whichever this Mac can encode) with quality, Retina full-res or 1×, keep editable project on/off.
 - **Screen recording:** codec (HEVC default, about 30% smaller than H.264; each marked hardware or software for this Mac), quality (default 65%), 15 / 24 / 30 / 60 fps, resolution (as on screen 1× by default, 100% Retina, 75 / 50 / 25%, or fit 2160p / 1440p / 1080p / 720p), countdown, floating controls, system sound, microphone, GIF size and frame rate.
